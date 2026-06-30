@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Build and packaging
+build/
+dist/
+*.whl
+*.tar.gz
+
+# Local environments
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# Generated benchmark outputs
+results/
+tables/
+figures/
+
+# Raw and processed datasets
+data/
+*.partial
+
+# Notebook and editor state
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Manuscript and submission artifacts are intentionally excluded.
+LaTeX/
+paper/
+*.pdf
+*.synctex.gz
+Template_IEIE_SPC_Manuscript.zip
+coverstress_paper_draft.md
+manuscript_summary.md
+related_work.md
+reproducibility_statement.md
+ieie_*.md
+clean_machine_*.md
+clean_environment_rebuild.md
+clean_archive_restore_rebuild.md
+package_build_report.md
+release_bundle.md
+notes.md
+task_plan.md

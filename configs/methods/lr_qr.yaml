@@ -1,0 +1,5 @@
+name: lr_qr
+tier: vision
+selection_split: source_tune
+regularization_grid: [0.001, 0.01, 0.1, 1.0]
+

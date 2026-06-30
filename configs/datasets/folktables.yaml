@@ -1,0 +1,11 @@
+dataset: folktables
+tier: tabular
+source_year: 2018
+source_states: [CA]
+target_year: 2018
+target_states: [MI]
+raw_root: data/raw/folktables
+split_manifest: coverstress/datasets/splits/folktables_acs_2018_ca_mi.npz
+base_model_ids: [tabular_mlp, tabular_xgboost]
+structural_slices: [class, demographic, domain]
+

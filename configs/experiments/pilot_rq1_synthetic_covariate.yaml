@@ -1,0 +1,28 @@
+experiment_id: pilot_rq1_synthetic_covariate
+dataset: synthetic_covariate
+tier: synthetic
+shift: covariate
+base_model_id: sklearn_logistic
+alpha: 0.1
+n_train: 1000
+n_tune: 500
+n_cal: 500
+n_adapt: 500
+n_c2st: 500
+n_test: 1000
+seeds: [0]
+rhos: [0.0]
+methods:
+  - split
+generator:
+  name: synthetic_covariate
+  type: covariate
+  task: classification
+  n_features: 6
+  beta_mode: aligned
+  random_state: 17
+latency:
+  enabled: false
+  batch_size: 256
+  hardware_id: local-unknown
+  cache_policy: not_measured

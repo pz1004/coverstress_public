@@ -1,0 +1,35 @@
+experiment_id: smoke_folktables
+experiment_type: tabular_smoke
+dataset: folktables_acs_ca_mi
+tier: tabular
+shift: covariate
+rho: 1.0
+base_model_id: sklearn_logistic
+architecture_family: tabular_linear
+alpha: 0.1
+seeds: [0]
+methods:
+  - split
+  - weighted_estimated_logistic
+source_path: data/raw/folktables/acs_2018_CA_person_1-Year.csv.gz
+target_path: data/raw/folktables/acs_2018_MI_person_1-Year.csv.gz
+source_split_manifest: configs/splits/folktables_acs_2018_CA_person_smoke.npz
+target_split_manifest: configs/splits/folktables_acs_2018_MI_person_smoke.npz
+label_column: ESR
+positive_label_values: [1.0]
+feature_columns:
+  - AGEP
+  - SCHL
+  - WKHP
+  - WAGP
+  - PINCP
+  - RAC1P
+  - SEX
+  - DIS
+min_slice_n: 50
+c2st_sample_n: 512
+latency:
+  enabled: false
+  batch_size: 256
+  hardware_id: local-unknown
+  cache_policy: not_measured

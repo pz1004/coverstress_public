@@ -1,0 +1,18 @@
+dataset: synthetic
+tier: synthetic
+generators: [covariate, label, temporal]
+split_roles:
+  - source_train
+  - source_tune
+  - source_cal
+  - target_adapt_unlabeled
+  - c2st_pool
+  - target_test
+default_n:
+  source_train: 1000
+  source_tune: 500
+  source_cal: 500
+  target_adapt_unlabeled: 500
+  c2st_pool: 500
+  target_test: 1000
+

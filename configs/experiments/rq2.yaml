@@ -1,0 +1,6 @@
+experiment_id: rq2
+description: Predictive and computational efficiency under shift.
+methods: [split, aps, raps]
+seeds: 100
+latency_required: true
+

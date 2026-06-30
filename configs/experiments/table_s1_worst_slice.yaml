@@ -1,0 +1,5 @@
+experiment_id: table_s1_worst_slice
+description: Worst structural-slice companion table.
+min_slice_n: 50
+structural_slices: [class, demographic, domain]
+

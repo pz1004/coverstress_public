@@ -1,0 +1,7 @@
+base_model_id: ts_autoarima
+tier: time_series
+architecture_family: statistical_forecaster
+horizons: [1, 3, 6, 12]
+selection_split: source_tune
+cache_dir: basemodels/cache
+

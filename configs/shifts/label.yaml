@@ -1,0 +1,6 @@
+generator: label
+n_features: 4
+class_priors_source: [0.6, 0.4]
+class_priors_target: [0.25, 0.75]
+rho_grid: [0.0, 0.1, 0.25, 0.5, 0.75, 1.0]
+random_state: 23

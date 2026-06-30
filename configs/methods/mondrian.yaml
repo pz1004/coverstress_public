@@ -1,0 +1,4 @@
+name: mondrian
+slice_source: structural
+allowed_slices: [class, demographic, domain]
+

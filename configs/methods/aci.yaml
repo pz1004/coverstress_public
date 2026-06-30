@@ -1,0 +1,6 @@
+name: aci
+tier: time_series
+gamma: 0.01
+selection_split: source_tune
+state_reset: rolling_origin
+

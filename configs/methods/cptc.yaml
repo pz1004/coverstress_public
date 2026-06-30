@@ -1,0 +1,6 @@
+name: cptc
+tier: time_series
+state_model: default
+warm_start: true
+selection_split: source_tune
+

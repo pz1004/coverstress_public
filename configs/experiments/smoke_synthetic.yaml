@@ -1,0 +1,31 @@
+experiment_id: smoke_synthetic
+dataset: synthetic_covariate
+tier: synthetic
+shift: covariate
+base_model_id: sklearn_logistic
+alpha: 0.1
+n_train: 300
+n_tune: 200
+n_cal: 240
+n_adapt: 200
+n_c2st: 220
+n_test: 500
+seeds: [0, 1, 2]
+rhos: [0.0, 0.75]
+methods:
+  - split
+  - weighted_oracle
+  - weighted_estimated_logistic
+generator:
+  name: synthetic_covariate
+  type: covariate
+  task: classification
+  n_features: 6
+  beta_mode: aligned
+  random_state: 17
+latency:
+  enabled: false
+  batch_size: 256
+  hardware_id: local-unknown
+  cache_policy: not_measured
+

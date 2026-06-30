@@ -1,0 +1,35 @@
+experiment_id: smoke_electricity
+experiment_type: electricity_smoke
+dataset: electricity_load
+shift: temporal
+rho: 1.0
+alpha: 0.1
+seeds: [0]
+methods: [mscp, aci, agaci, enbpi, cptc]
+horizons: [1, 3, 6, 12]
+long_path: results/electricity_load_smoke_long.csv
+split_manifest: configs/splits/electricity_load_smoke.npz
+meter_id: MT_196
+base_model_id: ts_xgboost_direct
+architecture_family: tree_ensemble
+lags: [1, 4, 24, 96]
+ensemble_size: 3
+c2st_sample_n: 256
+model_kwargs:
+  n_estimators: 20
+  max_depth: 2
+  learning_rate: 0.06
+  subsample: 0.9
+method_params:
+  aci:
+    gamma: 0.01
+  agaci:
+    gamma_grid: [0.001, 0.005, 0.01]
+  cptc:
+    gamma: 0.02
+latency:
+  hardware_id: local-unknown
+  batch_size: 0
+  cache_policy: not_measured
+  warmup: 0
+  repeats: 0

@@ -1,0 +1,5 @@
+name: mscp
+tier: time_series
+horizons: [1, 3, 6, 12]
+selection_split: source_tune
+

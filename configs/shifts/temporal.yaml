@@ -1,0 +1,7 @@
+generator: temporal
+n_features: 2
+rho_grid: [0.0, 0.1, 0.25, 0.5, 0.75, 1.0]
+t_star: 0.5
+drift_type: abrupt_concept
+allow_covariate_diagnostic: false
+random_state: 29

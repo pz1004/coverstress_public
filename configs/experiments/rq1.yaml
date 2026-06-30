@@ -1,0 +1,6 @@
+experiment_id: rq1
+description: Split conformal degradation curves across native intensity and realized C2ST.
+methods: [split]
+requires: [base_model_id, realized_c2st_auc]
+seeds: 100
+

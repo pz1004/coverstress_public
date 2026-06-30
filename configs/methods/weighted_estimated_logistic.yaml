@@ -1,0 +1,5 @@
+name: weighted_estimated_logistic
+allowed_tiers: [synthetic, tabular]
+clip_min: 0.05
+clip_max: 20.0
+

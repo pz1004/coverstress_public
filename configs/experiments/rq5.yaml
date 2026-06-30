@@ -1,0 +1,7 @@
+experiment_id: rq5
+description: Calibration-size sensitivity under shift.
+methods: [split]
+seeds: 100
+n_cal_grid: [50, 100, 200, 500, 1000, 2000]
+tiers: [synthetic, tabular]
+

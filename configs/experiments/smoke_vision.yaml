@@ -1,0 +1,25 @@
+experiment_id: smoke_vision
+experiment_type: vision_smoke
+dataset: cifar10c_smoke
+shift: covariate
+rho: 1.0
+alpha: 0.1
+seeds: [0]
+methods: [split, lr_qr]
+base_model_ids: [vision_resnet50, vision_vit_b16]
+source_cache: results/vision_smoke_source.npz
+target_cache: results/vision_smoke_target.npz
+source_split_manifest: configs/splits/vision_smoke_source.npz
+target_split_manifest: configs/splits/vision_smoke_target.npz
+min_slice_n: 50
+c2st_sample_n: 80
+method_params:
+  lr_qr:
+    lambda_reg: 0.01
+    max_iter: 20
+latency:
+  hardware_id: local-unknown
+  batch_size: 0
+  cache_policy: cached_logits_features
+  warmup: 0
+  repeats: 0

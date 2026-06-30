@@ -1,0 +1,48 @@
+experiment_id: pilot_rq4_ts_stream_autoarima
+experiment_type: ts_stream_smoke
+dataset: ts_stream
+tier: time_series
+shift: temporal
+base_model_id: ts_autoarima
+architecture_family: statistical_forecaster
+alpha: 0.1
+n_train: 240
+n_tune: 120
+n_cal: 500
+n_adapt: 96
+n_c2st: 120
+n_test: 96
+seeds: [0]
+rhos: [0.0]
+horizons: [1, 3, 6, 12]
+lags: [1, 4, 24]
+drift_type: gradual_concept
+t_star: 0.5
+noise_scale: 0.25
+ensemble_size: 2
+c2st_sample_n: 192
+methods:
+  - split
+  - enbpi
+  - aci
+  - agaci
+  - cptc
+  - mscp
+model_kwargs:
+  seasonal: false
+  d: 0
+  start_p: 0
+  start_q: 0
+  max_p: 0
+  max_q: 0
+  stepwise: true
+  suppress_warnings: true
+  error_action: ignore
+method_params:
+  cptc:
+    gamma: 0.02
+latency:
+  enabled: false
+  batch_size: 128
+  hardware_id: local-unknown
+  cache_policy: not_measured

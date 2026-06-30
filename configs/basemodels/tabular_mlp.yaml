@@ -1,0 +1,7 @@
+base_model_id: tabular_mlp
+tier: tabular
+architecture_family: mlp
+hidden_layers: [64, 32]
+selection_split: source_tune
+cache_dir: basemodels/cache
+

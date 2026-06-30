@@ -1,0 +1,7 @@
+base_model_id: vision_resnet50
+tier: vision
+architecture_family: cnn
+weights: torchvision_default
+feature_cache_dir: basemodels/cache/vision_resnet50
+selection_split: source_tune
+

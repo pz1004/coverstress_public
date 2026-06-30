@@ -1,0 +1,4 @@
+name: cqr
+task: regression
+libraries: [mapie]
+

@@ -1,0 +1,4 @@
+experiment_id: table_a1_violation_sensitivity
+description: Violation-rate sensitivity table.
+tau_grid: [0.01, 0.02, 0.05]
+

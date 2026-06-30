@@ -1,0 +1,7 @@
+base_model_id: vision_vit_b16
+tier: vision
+architecture_family: transformer
+weights: torchvision_default
+feature_cache_dir: basemodels/cache/vision_vit_b16
+selection_split: source_tune
+

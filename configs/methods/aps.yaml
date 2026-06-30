@@ -1,0 +1,4 @@
+name: aps
+task: classification
+libraries: [mapie, torchcp]
+

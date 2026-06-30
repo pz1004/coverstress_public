@@ -1,0 +1,21 @@
+dataset: openml_temporal
+tier: tabular
+task_ids: [31, 7592]
+task_n_cal_capacity:
+  "31":
+    max_n_cal: 500
+    reason: task_31_has_1000_rows_and_must_preserve_disjoint_split_roles
+  "7592":
+    max_n_cal: 2000
+    reason: task_7592_calgrid_split_has_2000_source_cal_rows
+raw_root: data/raw/openml
+smoke_manifest: data/raw/openml/manifests/task_31.txt
+smoke_snapshot: data/raw/openml/snapshots/task_31.csv.gz
+smoke_split_manifest: configs/splits/openml_task31_smoke.npz
+plan_aligned_smoke_split_manifest: configs/splits/openml_task31_plan_smoke.npz
+calgrid_manifest: data/raw/openml/manifests/task_7592.txt
+calgrid_snapshot: data/raw/openml/snapshots/task_7592.csv.gz
+calgrid_split_manifest: configs/splits/openml_task7592_calgrid.npz
+split_manifest_dir: coverstress/datasets/splits
+base_model_ids: [tabular_mlp, tabular_xgboost]
+split_rule: ordered_time_or_row_index

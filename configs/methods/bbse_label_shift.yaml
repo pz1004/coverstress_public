@@ -1,0 +1,6 @@
+name: bbse_label_shift
+clip_min: 0.05
+clip_max: 20.0
+condition_number_max: 1000.0
+clipping_rate_max: 0.5
+

@@ -1,0 +1,25 @@
+experiment_id: pilot_rq_tabular_openml_xgboost_temporal
+experiment_type: openml_temporal_smoke
+dataset: openml_temporal
+tier: tabular
+shift: temporal
+rho: 1.0
+task_id: 31
+base_model_id: tabular_xgboost
+architecture_family: tabular_tree
+alpha: 0.1
+seeds: [0]
+methods:
+  - split
+  - aps
+  - raps
+manifest_path: data/raw/openml/manifests/task_31.txt
+split_manifest: configs/splits/openml_task31_plan_smoke.npz
+positive_label_values: ["good"]
+min_slice_n: 50
+c2st_sample_n: 512
+latency:
+  enabled: false
+  batch_size: 256
+  hardware_id: local-unknown
+  cache_policy: not_measured

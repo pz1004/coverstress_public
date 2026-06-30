@@ -1,0 +1,8 @@
+base_model_id: tabular_xgboost
+tier: tabular
+architecture_family: tree_ensemble
+n_estimators: 200
+max_depth_grid: [3, 5]
+selection_split: source_tune
+cache_dir: basemodels/cache
+

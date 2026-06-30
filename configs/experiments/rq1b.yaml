@@ -1,0 +1,6 @@
+experiment_id: rq1b
+description: Base-model sensitivity by pre-registered base_model_id strata.
+methods: [split, aps, raps, cqr]
+seeds: 100
+groupby_required: [base_model_id]
+

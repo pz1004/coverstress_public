@@ -1,0 +1,8 @@
+dataset: electricity_load
+tier: time_series
+raw_archive: data/raw/electricity/archives/electricityloaddiagrams20112014.zip
+horizons: [1, 3, 6, 12]
+base_model_ids: [ts_autoarima, ts_xgboost_direct]
+split_manifest: coverstress/datasets/splits/electricity_load_rolling.npz
+split_rule: rolling_origin
+

@@ -1,0 +1,7 @@
+dataset: ts_stream
+tier: time_series
+horizons: [1, 3, 6, 12]
+base_model_ids: [ts_autoarima, ts_xgboost_direct]
+split_rule: rolling_origin
+controlled_concept_drift: true
+

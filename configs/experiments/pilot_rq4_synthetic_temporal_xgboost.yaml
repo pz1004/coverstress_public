@@ -1,0 +1,28 @@
+experiment_id: pilot_rq4_synthetic_temporal_xgboost
+experiment_type: temporal_smoke
+dataset: synthetic_temporal
+tier: synthetic
+shift: temporal
+base_model_id: ts_xgboost_direct
+architecture_family: tree_ensemble
+alpha: 0.1
+n_cal: 500
+n_test: 96
+seeds: [0]
+rhos: [0.0]
+horizons: [1, 3, 6, 12]
+methods:
+  - split
+  - enbpi
+  - aci
+  - agaci
+  - cptc
+  - mscp
+method_params:
+  cptc:
+    gamma: 0.02
+latency:
+  enabled: false
+  batch_size: 128
+  hardware_id: local-unknown
+  cache_policy: not_measured

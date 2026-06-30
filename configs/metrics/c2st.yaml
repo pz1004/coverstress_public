@@ -1,0 +1,6 @@
+feature_map: raw
+classifier: logistic_regression
+heldout_fraction: 0.5
+sample_n: 512
+random_state: 101
+

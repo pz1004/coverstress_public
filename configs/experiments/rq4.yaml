@@ -1,0 +1,7 @@
+experiment_id: rq4
+description: Temporal and change-point recovery.
+methods: [split, enbpi, aci, agaci, cptc, mscp]
+seeds: 100
+horizons: [1, 3, 6, 12]
+guards: [temporal_fairness, horizon_shape]
+

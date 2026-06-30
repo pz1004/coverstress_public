@@ -1,0 +1,6 @@
+experiment_id: rq3
+description: Covariate and label-shift recovery.
+methods: [split, weighted_oracle, weighted_estimated_logistic, bbse_label_shift, lr_qr]
+seeds: 100
+guards: [density_ratio_scope, bbse_failure_exclusion]
+
