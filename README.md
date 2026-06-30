@@ -6,8 +6,8 @@ that fix the dataset or generator, shift family, base predictor, conformal metho
 calibration size, seed, and optional forecast horizon before measuring coverage,
 efficiency, and diagnostics.
 
-This repository is the public code release for the paper.  It contains source code,
-configuration files, tests, split manifests, and dataset-acquisition helpers.  It
+This repository is the public code release for the paper. It contains source code,
+configuration files, tests, split manifests, and dataset-acquisition helpers. It
 does not include manuscript sources, compiled PDFs, reviewer worklogs, local result
 directories, generated table CSVs, generated figure files, or raw datasets.
 
@@ -84,10 +84,10 @@ locally licensed ImageNet validation directory.
 
 ## Tests
 
-Run the lightweight test suite after installation:
+Run the test suite after installation:
 
 ```bash
-pytest -q
+python -m pytest -q
 ```
 
 Some tests exercise optional real-tier or vision dependencies.  If your environment
@@ -95,7 +95,27 @@ does not include those dependencies or local datasets, start with the synthetic 
 downloader checks:
 
 ```bash
-pytest -q tests/test_generators.py tests/test_conformal_methods.py tests/test_download_datasets.py
+python -m pytest -q \
+  tests/test_generators.py \
+  tests/test_conformal_methods.py \
+  tests/test_download_datasets.py
+```
+
+## Verified Public-Repo Checks
+
+The following checks were run from this repository root during disclosure staging:
+
+```bash
+python -m compileall -q coverstress scripts/download_datasets.py
+python -m coverstress.cli doctor
+python scripts/download_datasets.py --list
+python -m coverstress.cli run-group \
+  --config configs/experiments/smoke_synthetic.yaml \
+  --output results/smoke_synthetic
+python -m coverstress.cli aggregate \
+  --results results/smoke_synthetic \
+  --output tables/smoke_synthetic_summary.csv
+python -m pytest -q
 ```
 
 ## Excluded From This Public Repository
