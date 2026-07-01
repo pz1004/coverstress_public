@@ -18,6 +18,46 @@ from matplotlib.ticker import MaxNLocator, PercentFormatter
 from coverstress.utils import ensure_dir
 
 FigureData = str | Path | pd.DataFrame
+AXIS_LABEL_FONTSIZE = 12
+TICK_LABEL_FONTSIZE = 10
+LEGEND_FONTSIZE = 10
+FIGURE2_SCATTER_STYLE = {
+    "raps": {"marker": "^", "s": 58, "alpha": 0.85, "zorder": 2, "color": "C1"},
+    "split": {"marker": "o", "s": 54, "alpha": 0.75, "zorder": 3, "color": "C2"},
+    "aps": {
+        "marker": "o",
+        "s": 96,
+        "alpha": 1.0,
+        "zorder": 4,
+        "facecolors": "none",
+        "edgecolors": "C0",
+    },
+}
+FIGURE2_SCATTER_ORDER = ("raps", "split", "aps")
+FIGURE4_LINE_STYLE = {
+    "aci": {"color": "C0", "marker": "o", "linestyle": "-", "zorder": 2},
+    "cptc": {"color": "C2", "marker": "o", "linestyle": "-", "zorder": 3},
+    "enbpi": {"color": "C3", "marker": "D", "linestyle": "--", "zorder": 4},
+    "split": {"color": "C5", "marker": "X", "linestyle": ":", "zorder": 5},
+    "agaci": {
+        "color": "C1",
+        "marker": "^",
+        "linestyle": "-.",
+        "markerfacecolor": "white",
+        "markeredgewidth": 1.5,
+        "zorder": 6,
+    },
+    "mscp": {
+        "color": "C4",
+        "marker": "s",
+        "linestyle": (0, (3, 1, 1, 1)),
+        "markerfacecolor": "white",
+        "markeredgewidth": 1.6,
+        "zorder": 7,
+    },
+}
+FIGURE4_DRAW_ORDER = ("aci", "cptc", "enbpi", "split", "agaci", "mscp")
+FIGURE4_LEGEND_ORDER = ("aci", "agaci", "cptc", "enbpi", "mscp", "split")
 
 
 def _load_frame(data: FigureData, *, figure_name: str) -> pd.DataFrame:
@@ -64,6 +104,16 @@ def _method_groups(frame: pd.DataFrame) -> Iterable[tuple[str, pd.DataFrame]]:
         yield method, frame.loc[frame["method"].astype(str) == method].copy()
 
 
+def _ordered_method_groups(
+    frame: pd.DataFrame, method_order: Iterable[str]
+) -> Iterable[tuple[str, pd.DataFrame]]:
+    present = set(frame["method"].dropna().astype(str).unique())
+    ordered = [method for method in method_order if method in present]
+    ordered.extend(sorted(present - set(ordered)))
+    for method in ordered:
+        yield method, frame.loc[frame["method"].astype(str) == method].copy()
+
+
 def _save(fig: Figure, output_prefix: str | Path, formats: str | Iterable[str]) -> tuple[Path, ...]:
     prefix = Path(output_prefix)
     ensure_dir(prefix.parent)
@@ -79,6 +129,12 @@ def _label(method: str, rho: float | None = None) -> str:
     if rho is None or not np.isfinite(rho):
         return method
     return f"{method}, rho={rho:g}"
+
+
+def _style_axis(ax) -> None:
+    ax.xaxis.label.set_size(AXIS_LABEL_FONTSIZE)
+    ax.yaxis.label.set_size(AXIS_LABEL_FONTSIZE)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_FONTSIZE)
 
 
 def render_figure2(
@@ -109,19 +165,33 @@ def render_figure2(
     scatter_ax = axes[0]
     latency_ax = axes[1]
 
-    for method, group in _method_groups(frame):
+    for method, group in _ordered_method_groups(frame, FIGURE2_SCATTER_ORDER):
+        style = FIGURE2_SCATTER_STYLE.get(
+            method, {"marker": "o", "s": 54, "alpha": 0.9, "zorder": 2}
+        )
         scatter_ax.scatter(
             group["mean_set_size"],
             group["signed_gap_abs"],
-            s=54,
             label=method,
-            alpha=0.9,
+            linewidths=1.4,
+            **style,
         )
     scatter_ax.set_xlabel("Mean set size")
     scatter_ax.set_ylabel("Absolute coverage gap")
     scatter_ax.yaxis.set_major_formatter(PercentFormatter(xmax=1.0))
     scatter_ax.grid(True, linewidth=0.5, alpha=0.35)
-    scatter_ax.legend(frameon=False, fontsize=8)
+    handles, labels = scatter_ax.get_legend_handles_labels()
+    legend_order = ["aps", "raps", "split"]
+    label_to_handle = dict(zip(labels, handles, strict=False))
+    ordered_labels = [label for label in legend_order if label in label_to_handle]
+    ordered_labels.extend(label for label in labels if label not in set(ordered_labels))
+    scatter_ax.legend(
+        [label_to_handle[label] for label in ordered_labels],
+        ordered_labels,
+        frameon=False,
+        fontsize=LEGEND_FONTSIZE,
+    )
+    _style_axis(scatter_ax)
 
     latency = (
         frame.groupby("method", dropna=False)["wrapper_latency_p50_ms"]
@@ -132,12 +202,12 @@ def render_figure2(
     latency_ax.set_xticks(
         np.arange(len(latency)),
         latency.index.astype(str),
-        rotation=35,
-        ha="right",
+        rotation=0,
+        ha="center",
     )
     latency_ax.set_ylabel("Wrapper p50 latency (ms)")
     latency_ax.grid(True, axis="y", linewidth=0.5, alpha=0.35)
-    fig.suptitle("Figure 2. Efficiency, coverage gap, and wrapper latency", fontsize=11)
+    _style_axis(latency_ax)
     return _save(fig, output_prefix, formats)
 
 
@@ -166,25 +236,30 @@ def render_figure4(
     has_interval = "mean_interval_length" in frame.columns
     if has_interval:
         frame["mean_interval_length"] = _numeric(frame, "mean_interval_length")
-    fig = Figure(figsize=(8.0, 4.2), constrained_layout=True)
+    fig = Figure(figsize=(8.0, 4.4), constrained_layout=False)
     axes = fig.subplots(1, 2 if has_interval else 1)
+    fig.subplots_adjust(left=0.09, right=0.99, top=0.97, bottom=0.28, wspace=0.32)
     if not isinstance(axes, np.ndarray):
         axes = np.asarray([axes])
     gap_ax = axes[0]
 
-    for method, group in _method_groups(frame):
+    for method, group in _ordered_method_groups(frame, FIGURE4_DRAW_ORDER):
         summary = (
             group.groupby("horizon", dropna=False)
             .agg(absolute_gap_mean=("absolute_gap_mean", "mean"))
             .reset_index()
             .sort_values("horizon")
         )
+        style = FIGURE4_LINE_STYLE.get(
+            method, {"marker": "o", "linestyle": "-", "color": "C0", "zorder": 2}
+        )
         gap_ax.plot(
             summary["horizon"],
             summary["absolute_gap_mean"],
-            marker="o",
-            linewidth=1.8,
+            linewidth=2.0,
+            markersize=6.8,
             label=method,
+            **style,
         )
     horizons = sorted(frame["horizon"].dropna().unique())
     gap_ax.set_xticks(horizons)
@@ -193,31 +268,49 @@ def render_figure4(
     gap_ax.set_ylabel("Absolute coverage gap")
     gap_ax.yaxis.set_major_formatter(PercentFormatter(xmax=1.0))
     gap_ax.grid(True, linewidth=0.5, alpha=0.35)
-    gap_ax.legend(frameon=False, fontsize=8)
+    _style_axis(gap_ax)
+    handles, labels = gap_ax.get_legend_handles_labels()
 
     if has_interval:
         interval_ax = axes[1]
         interval_frame = frame.dropna(subset=["mean_interval_length"])
-        for method, group in _method_groups(interval_frame):
+        for method, group in _ordered_method_groups(interval_frame, FIGURE4_DRAW_ORDER):
             summary = (
                 group.groupby("horizon", dropna=False)
                 .agg(mean_interval_length=("mean_interval_length", "mean"))
                 .reset_index()
                 .sort_values("horizon")
             )
+            style = FIGURE4_LINE_STYLE.get(
+                method, {"marker": "o", "linestyle": "-", "color": "C0", "zorder": 2}
+            )
             interval_ax.plot(
                 summary["horizon"],
                 summary["mean_interval_length"],
-                marker="o",
-                linewidth=1.8,
+                linewidth=2.0,
+                markersize=6.8,
                 label=method,
+                **style,
             )
         interval_ax.set_xticks(horizons)
         interval_ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         interval_ax.set_xlabel("Forecast horizon")
         interval_ax.set_ylabel("Mean interval length")
         interval_ax.grid(True, linewidth=0.5, alpha=0.35)
-    fig.suptitle("Figure 4. Temporal absolute gap and interval length by horizon", fontsize=11)
+        _style_axis(interval_ax)
+    if handles:
+        label_to_handle = dict(zip(labels, handles, strict=False))
+        ordered_labels = [label for label in FIGURE4_LEGEND_ORDER if label in label_to_handle]
+        ordered_labels.extend(label for label in labels if label not in set(ordered_labels))
+        fig.legend(
+            [label_to_handle[label] for label in ordered_labels],
+            ordered_labels,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 0.03),
+            ncol=min(len(ordered_labels), 6),
+            frameon=False,
+            fontsize=LEGEND_FONTSIZE,
+        )
     return _save(fig, output_prefix, formats)
 
 
