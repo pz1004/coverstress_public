@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
-import json
-import re
 import tarfile
-import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +12,6 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from PIL import Image
 
 from coverstress.datasets.splits import (
     SPLIT_ROLES,
@@ -23,7 +20,14 @@ from coverstress.datasets.splits import (
     load_split_manifest,
     save_split_manifest,
 )
-from coverstress.datasets.vision import VisionCache, load_vision_cache, save_vision_cache
+from coverstress.datasets.vision import (
+    VISION_EXTRACTION_POLICY_SCHEMA,
+    VisionCache,
+    load_vision_cache,
+    save_vision_cache,
+    vision_extraction_policy_fingerprint,
+)
+from coverstress.utils import array_sha256
 
 CIFAR10C_ARRAY_DIR = "CIFAR-10-C"
 CIFAR10C_CORRUPTIONS = (
@@ -47,12 +51,8 @@ CIFAR10C_CORRUPTIONS = (
     "speckle_noise",
     "zoom_blur",
 )
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".JPEG", ".JPG", ".PNG"}
 _CIFAR10_TEST_N = 10_000
-_IMAGENET_CLASS_COUNT = 1_000
-_IMAGENET_VAL_PER_CLASS = 50
-_IMAGENET_SKETCH_PER_CLASS = 50
-_IMAGENET_VAL_NAME_RE = re.compile(r"^ILSVRC2012_val_(\d{8})\.JPEG$", re.IGNORECASE)
+_CIFAR10_TRAIN_N = 50_000
 
 
 @dataclass(frozen=True)
@@ -71,15 +71,14 @@ class MaterializedVisionBundle:
 
 
 @dataclass(frozen=True)
-class PreparedImageNetValRoot:
-    """Summary for an ImageNet validation folder preparation run."""
+class MaterializedVisionSource:
+    """Paths and counts from a source-only feature-cache materialization."""
 
-    output_root: Path
-    class_count: int
-    image_count: int
-    written_image_count: int
-    skipped_existing_count: int
-    max_images_per_class: int | None
+    source_cache: Path
+    source_split_manifest: Path
+    source_n: int
+    base_model_id: str
+    backend: str
 
 
 def _scope_metadata(
@@ -101,423 +100,6 @@ def _scope_metadata(
         "cache_scope_reason": str(scope_reason),
         **extra,
     }
-
-
-def load_imagenet_class_index(path: str | Path) -> dict[str, int]:
-    """Load a WNID-to-logit-index mapping.
-
-    Accepted JSON formats:
-    - Keras/Torch-compatible ``{"0": ["n01440764", "tench"], ...}``
-    - direct ``{"n01440764": 0, ...}``
-    """
-
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    mapping: dict[str, int] = {}
-    for key, value in payload.items():
-        if isinstance(value, (list, tuple)) and value:
-            mapping[str(value[0])] = int(key)
-        elif isinstance(value, int):
-            mapping[str(key)] = int(value)
-        else:
-            raise ValueError("class-index JSON must map WNIDs to class indices")
-    if not mapping:
-        raise ValueError("class-index mapping must not be empty")
-    return mapping
-
-
-def _imagenet_class_index_payload(wnids: Iterable[str]) -> dict[str, list[str]]:
-    unique = sorted({str(wnid) for wnid in wnids if str(wnid).startswith("n")})
-    return {str(idx): [wnid, wnid] for idx, wnid in enumerate(unique)}
-
-
-def write_imagenet_class_index(
-    output: str | Path,
-    *,
-    wnids: Iterable[str],
-    expected_class_count: int = _IMAGENET_CLASS_COUNT,
-    allow_partial: bool = False,
-) -> Path:
-    """Write a Keras/Torch-compatible ImageNet WNID class-index JSON file."""
-
-    payload = _imagenet_class_index_payload(wnids)
-    if not allow_partial and len(payload) != int(expected_class_count):
-        raise ValueError(
-            f"ImageNet class index requires {expected_class_count} WNIDs, "
-            f"observed {len(payload)}; use allow_partial only for fixtures"
-        )
-    target = Path(output)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return target
-
-
-def collect_imagenet_wnids_from_folder(root: str | Path) -> set[str]:
-    """Collect WNID directory names from an ImageNet-style source root."""
-
-    base = Path(root)
-    if not base.exists():
-        raise FileNotFoundError(f"ImageNet source root not found: {base}")
-    return {path.name for path in base.iterdir() if path.is_dir() and path.name.startswith("n")}
-
-
-def collect_imagenet_wnids_from_imagenetc_tar(archive: str | Path) -> set[str]:
-    """Collect WNIDs from an ImageNet-C archive without extracting images."""
-
-    wnids: set[str] = set()
-    with tarfile.open(archive, "r") as tar:
-        for member in tar:
-            if not member.isfile() or not _is_image_path(member.name):
-                continue
-            parts = Path(member.name).parts
-            if len(parts) >= 4 and parts[2].startswith("n"):
-                wnids.add(parts[2])
-    return wnids
-
-
-def collect_imagenet_wnids_from_sketch_zip(archive: str | Path) -> set[str]:
-    """Collect WNIDs from an ImageNet-Sketch zip without decoding images."""
-
-    wnids: set[str] = set()
-    with zipfile.ZipFile(archive) as zip_file:
-        for info in zip_file.infolist():
-            if info.is_dir() or not _is_image_path(info.filename):
-                continue
-            parts = Path(info.filename).parts
-            if len(parts) < 2:
-                continue
-            wnid = parts[1] if parts[0] == "sketch" else parts[0]
-            if wnid.startswith("n"):
-                wnids.add(wnid)
-    return wnids
-
-
-def write_imagenet_class_index_from_sources(
-    output: str | Path,
-    *,
-    source_roots: Iterable[str | Path] = (),
-    imagenetc_archives: Iterable[str | Path] = (),
-    sketch_archives: Iterable[str | Path] = (),
-    expected_class_count: int = _IMAGENET_CLASS_COUNT,
-    allow_partial: bool = False,
-) -> Path:
-    """Write an ImageNet class-index JSON from WNIDs seen in local data sources."""
-
-    wnids: set[str] = set()
-    for root in source_roots:
-        wnids.update(collect_imagenet_wnids_from_folder(root))
-    for archive in imagenetc_archives:
-        wnids.update(collect_imagenet_wnids_from_imagenetc_tar(archive))
-    for archive in sketch_archives:
-        wnids.update(collect_imagenet_wnids_from_sketch_zip(archive))
-    if not wnids:
-        raise ValueError("no ImageNet WNIDs found in the provided sources")
-    return write_imagenet_class_index(
-        output,
-        wnids=wnids,
-        expected_class_count=expected_class_count,
-        allow_partial=allow_partial,
-    )
-
-
-def _read_tar_member_bytes(archive: tarfile.TarFile, suffix: str) -> bytes:
-    matches = [
-        member
-        for member in archive.getmembers()
-        if member.isfile() and member.name.endswith(suffix)
-    ]
-    if len(matches) != 1:
-        raise FileNotFoundError(
-            f"expected exactly one devkit member ending with {suffix!r}, "
-            f"observed {len(matches)}"
-        )
-    extracted = archive.extractfile(matches[0])
-    if extracted is None:
-        raise FileNotFoundError(f"devkit member is not extractable: {matches[0].name}")
-    return extracted.read()
-
-
-def _mat_scalar(value: Any) -> Any:
-    array = np.asarray(value)
-    while isinstance(array, np.ndarray) and array.shape == (1,):
-        array = array[0]
-    if isinstance(array, np.ndarray) and array.shape == ():
-        return array.item()
-    return value
-
-
-def _synset_field(synset: Any, field: str) -> Any:
-    if hasattr(synset, field):
-        return _mat_scalar(getattr(synset, field))
-    if isinstance(synset, np.void) and synset.dtype.names and field in synset.dtype.names:
-        return _mat_scalar(synset[field])
-    if isinstance(synset, dict) and field in synset:
-        return _mat_scalar(synset[field])
-    raise ValueError(f"ImageNet devkit synset is missing field {field!r}")
-
-
-def load_imagenet_devkit_ground_truth(
-    devkit_archive: str | Path,
-) -> tuple[list[int], dict[int, str]]:
-    """Load ImageNet validation labels and ILSVRC class-id to WNID mapping.
-
-    The official validation archive is flat, so the devkit ground-truth file maps
-    each ``ILSVRC2012_val_XXXXXXXX.JPEG`` index to a 1-based ILSVRC class id.
-    ``meta.mat`` maps those class ids to WNIDs.
-    """
-
-    from scipy.io import loadmat
-
-    with tarfile.open(devkit_archive, "r:*") as tar:
-        label_text = _read_tar_member_bytes(
-            tar, "data/ILSVRC2012_validation_ground_truth.txt"
-        ).decode("utf-8")
-        meta_payload = _read_tar_member_bytes(tar, "data/meta.mat")
-    labels = [
-        int(line.strip())
-        for line in label_text.splitlines()
-        if line.strip()
-    ]
-    if not labels:
-        raise ValueError("ImageNet validation ground-truth file is empty")
-    mat = loadmat(io.BytesIO(meta_payload), squeeze_me=True, struct_as_record=False)
-    if "synsets" not in mat:
-        raise ValueError("ImageNet devkit meta.mat is missing the synsets array")
-    class_to_wnid: dict[int, str] = {}
-    for synset in np.ravel(mat["synsets"]):
-        class_id = int(_synset_field(synset, "ILSVRC2012_ID"))
-        wnid = str(_synset_field(synset, "WNID"))
-        if class_id >= 1 and wnid.startswith("n"):
-            class_to_wnid[class_id] = wnid
-    missing = sorted(set(labels) - set(class_to_wnid))
-    if missing:
-        preview = ", ".join(str(item) for item in missing[:5])
-        raise ValueError(f"ImageNet devkit is missing WNIDs for class IDs: {preview}")
-    return labels, class_to_wnid
-
-
-def _imagenet_val_index_from_name(path: str) -> int | None:
-    match = _IMAGENET_VAL_NAME_RE.match(Path(path).name)
-    if match is None:
-        return None
-    return int(match.group(1))
-
-
-def prepare_imagenet_val_from_tar(
-    image_archive: str | Path,
-    devkit_archive: str | Path,
-    output_root: str | Path,
-    *,
-    max_images_per_class: int | None = None,
-    overwrite: bool = False,
-) -> PreparedImageNetValRoot:
-    """Prepare a WNID-folder ImageNet validation root from official archives."""
-
-    if max_images_per_class is not None and int(max_images_per_class) < 1:
-        raise ValueError("max_images_per_class must be positive")
-    labels, class_to_wnid = load_imagenet_devkit_ground_truth(devkit_archive)
-    root = Path(output_root)
-    root.mkdir(parents=True, exist_ok=True)
-    per_class_counts: dict[str, int] = {}
-    written = 0
-    skipped_existing = 0
-    with tarfile.open(image_archive, "r:*") as tar:
-        members = [
-            member
-            for member in tar.getmembers()
-            if member.isfile() and _imagenet_val_index_from_name(member.name) is not None
-        ]
-        sorted_members = sorted(
-            members,
-            key=lambda item: _imagenet_val_index_from_name(item.name) or 0,
-        )
-        for member in sorted_members:
-            image_idx = _imagenet_val_index_from_name(member.name)
-            if image_idx is None or image_idx < 1 or image_idx > len(labels):
-                continue
-            class_id = labels[image_idx - 1]
-            wnid = class_to_wnid[class_id]
-            count = per_class_counts.get(wnid, 0)
-            if max_images_per_class is not None and count >= int(max_images_per_class):
-                continue
-            target = root / wnid / Path(member.name).name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            per_class_counts[wnid] = count + 1
-            if target.exists() and not overwrite:
-                skipped_existing += 1
-                continue
-            extracted = tar.extractfile(member)
-            if extracted is None:
-                continue
-            target.write_bytes(extracted.read())
-            written += 1
-    image_count = sum(1 for _ in root.glob("n*/ILSVRC2012_val_*.JPEG"))
-    return PreparedImageNetValRoot(
-        output_root=root,
-        class_count=len(collect_imagenet_wnids_from_folder(root)),
-        image_count=image_count,
-        written_image_count=written,
-        skipped_existing_count=skipped_existing,
-        max_images_per_class=max_images_per_class,
-    )
-
-
-def _is_image_path(path: str) -> bool:
-    return Path(path).suffix in IMAGE_EXTENSIONS
-
-
-def _decode_image_bytes(payload: bytes, *, image_size: int) -> NDArray[np.uint8]:
-    with Image.open(io.BytesIO(payload)) as image:
-        rgb = image.convert("RGB")
-        if image_size > 0:
-            rgb = rgb.resize((int(image_size), int(image_size)))
-        return np.asarray(rgb, dtype=np.uint8)
-
-
-def load_imagenet_folder_images(
-    root: str | Path,
-    *,
-    class_to_idx: dict[str, int],
-    image_size: int = 224,
-    max_samples_per_class: int | None = None,
-) -> tuple[NDArray[np.uint8], NDArray[np.int64], NDArray[str], NDArray[str]]:
-    """Load an ImageNet-style folder tree with WNID class directories."""
-
-    base = Path(root)
-    if not base.exists():
-        raise FileNotFoundError(f"ImageNet source root not found: {base}")
-    image_parts: list[NDArray[np.uint8]] = []
-    labels: list[int] = []
-    domains: list[str] = []
-    sample_ids: list[str] = []
-    class_dirs = [path for path in sorted(base.iterdir()) if path.is_dir()]
-    if not class_dirs:
-        raise ValueError(f"ImageNet source root has no WNID class directories: {base}")
-    for class_dir in class_dirs:
-        wnid = class_dir.name
-        if wnid not in class_to_idx:
-            continue
-        files = [path for path in sorted(class_dir.iterdir()) if _is_image_path(path.name)]
-        if max_samples_per_class is not None:
-            files = files[: int(max_samples_per_class)]
-        for path in files:
-            image_parts.append(
-                _decode_image_bytes(path.read_bytes(), image_size=image_size)
-            )
-            labels.append(int(class_to_idx[wnid]))
-            domains.append("imagenet_val")
-            sample_ids.append(str(path.relative_to(base)))
-    if not image_parts:
-        raise ValueError(f"no source images matched the class-index mapping under {base}")
-    return (
-        np.stack(image_parts, axis=0),
-        np.asarray(labels, dtype=np.int64),
-        np.asarray(domains),
-        np.asarray(sample_ids),
-    )
-
-
-def load_imagenetc_tar_images(
-    archive: str | Path,
-    *,
-    class_to_idx: dict[str, int],
-    severity: int,
-    corruptions: Iterable[str] | None = None,
-    image_size: int = 224,
-    max_samples_per_class: int | None = None,
-) -> tuple[NDArray[np.uint8], NDArray[np.int64], NDArray[str], NDArray[str], list[str]]:
-    """Load selected ImageNet-C images from a corruption-category tar archive."""
-
-    if int(severity) not in {1, 2, 3, 4, 5}:
-        raise ValueError("ImageNet-C severity must be in {1,2,3,4,5}")
-    selected_corruptions = None if corruptions is None else {str(item) for item in corruptions}
-    per_class_counts: dict[tuple[str, str], int] = {}
-    image_parts: list[NDArray[np.uint8]] = []
-    labels: list[int] = []
-    domains: list[str] = []
-    sample_ids: list[str] = []
-    observed_corruptions: set[str] = set()
-    with tarfile.open(archive, "r") as tar:
-        for member in tar:
-            if not member.isfile() or not _is_image_path(member.name):
-                continue
-            parts = Path(member.name).parts
-            if len(parts) < 4:
-                continue
-            corruption, raw_severity, wnid = parts[0], parts[1], parts[2]
-            if raw_severity != str(int(severity)):
-                continue
-            if selected_corruptions is not None and corruption not in selected_corruptions:
-                continue
-            if wnid not in class_to_idx:
-                continue
-            key = (corruption, wnid)
-            count = per_class_counts.get(key, 0)
-            if max_samples_per_class is not None and count >= int(max_samples_per_class):
-                continue
-            extracted = tar.extractfile(member)
-            if extracted is None:
-                continue
-            image_parts.append(
-                _decode_image_bytes(extracted.read(), image_size=image_size)
-            )
-            labels.append(int(class_to_idx[wnid]))
-            domains.append(corruption)
-            sample_ids.append(member.name)
-            per_class_counts[key] = count + 1
-            observed_corruptions.add(corruption)
-    if not image_parts:
-        raise ValueError("no ImageNet-C images matched the requested archive/severity/classes")
-    return (
-        np.stack(image_parts, axis=0),
-        np.asarray(labels, dtype=np.int64),
-        np.asarray(domains),
-        np.asarray(sample_ids),
-        sorted(observed_corruptions),
-    )
-
-
-def load_imagenet_sketch_zip_images(
-    archive: str | Path,
-    *,
-    class_to_idx: dict[str, int],
-    image_size: int = 224,
-    max_samples_per_class: int | None = None,
-) -> tuple[NDArray[np.uint8], NDArray[np.int64], NDArray[str], NDArray[str]]:
-    """Load ImageNet-Sketch images from the official zip archive."""
-
-    per_class_counts: dict[str, int] = {}
-    image_parts: list[NDArray[np.uint8]] = []
-    labels: list[int] = []
-    domains: list[str] = []
-    sample_ids: list[str] = []
-    with zipfile.ZipFile(archive) as zip_file:
-        for info in sorted(zip_file.infolist(), key=lambda item: item.filename):
-            if info.is_dir() or not _is_image_path(info.filename):
-                continue
-            parts = Path(info.filename).parts
-            if len(parts) < 3:
-                continue
-            wnid = parts[1] if parts[0] == "sketch" else parts[0]
-            if wnid not in class_to_idx:
-                continue
-            count = per_class_counts.get(wnid, 0)
-            if max_samples_per_class is not None and count >= int(max_samples_per_class):
-                continue
-            image_parts.append(
-                _decode_image_bytes(zip_file.read(info), image_size=image_size)
-            )
-            labels.append(int(class_to_idx[wnid]))
-            domains.append("sketch")
-            sample_ids.append(info.filename)
-            per_class_counts[wnid] = count + 1
-    if not image_parts:
-        raise ValueError("no ImageNet-Sketch images matched the class-index mapping")
-    return (
-        np.stack(image_parts, axis=0),
-        np.asarray(labels, dtype=np.int64),
-        np.asarray(domains),
-        np.asarray(sample_ids),
-    )
 
 
 def _load_npy_from_tar(archive: str | Path, member_name: str) -> NDArray[Any]:
@@ -601,12 +183,13 @@ def load_clean_cifar10_torchvision(
     *,
     root: str | Path,
     download: bool,
+    train: bool = False,
 ) -> tuple[NDArray[np.uint8], NDArray[np.int64]]:
-    """Load the clean CIFAR-10 test split through TorchVision."""
+    """Load a clean CIFAR-10 split through TorchVision."""
 
     from torchvision.datasets import CIFAR10
 
-    dataset = CIFAR10(root=str(root), train=False, download=download)
+    dataset = CIFAR10(root=str(root), train=bool(train), download=download)
     images = np.asarray(dataset.data, dtype=np.uint8)
     labels = np.asarray(dataset.targets, dtype=np.int64)
     return images, labels
@@ -678,7 +261,10 @@ def _pixel_stats_backend(
     batch_size: int = 256,
     device: str = "cpu",
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], dict[str, Any]]:
-    del batch_size, device
+    if int(batch_size) < 1:
+        raise ValueError("vision extraction batch_size must be positive")
+    if str(device).split(":", 1)[0] != "cpu":
+        raise ValueError("pixel_stats extraction requires a CPU device")
     values = np.asarray(images, dtype=np.float64) / 255.0
     mean = values.mean(axis=(1, 2))
     std = values.std(axis=(1, 2))
@@ -689,12 +275,66 @@ def _pixel_stats_backend(
     rng = np.random.default_rng(projection_seed)
     weights = rng.normal(scale=0.2, size=(features.shape[1], 10))
     logits = features @ weights
+    policy = {
+        "schema_version": VISION_EXTRACTION_POLICY_SCHEMA,
+        "backend": "pixel_stats",
+        "base_model_id": base_model_id,
+        "resolved_weights": f"pixel_stats_projection_seed_{projection_seed}",
+        "weights_sha256": array_sha256(weights),
+        "batch_size": int(batch_size),
+        "device_type": "cpu",
+        "dtype": "float64",
+        "preprocessing_id": "pixel_stats_rgb_unit_scale_v1",
+        "torch_version": "not_applicable",
+        "torchvision_version": "not_applicable",
+        "cuda_version": "not_applicable",
+        "cudnn_version": "not_applicable",
+        "deterministic_algorithms": True,
+        "cudnn_deterministic": True,
+        "cudnn_benchmark": False,
+        "cuda_matmul_allow_tf32": False,
+        "cudnn_allow_tf32": False,
+    }
     return logits.astype(float), features.astype(float), {
         "backend": "pixel_stats",
         "base_model_id": base_model_id,
         "feature_dim": int(features.shape[1]),
         "logit_dim": 10,
+        "extraction_policy": policy,
+        "extraction_policy_fingerprint": vision_extraction_policy_fingerprint(policy),
     }
+
+
+def _state_dict_sha256(state_dict: dict[str, Any]) -> str:
+    digest = hashlib.sha256()
+    for name, tensor in sorted(state_dict.items()):
+        digest.update(name.encode("utf-8"))
+        digest.update(array_sha256(tensor.detach().cpu().numpy()).encode("ascii"))
+    return digest.hexdigest()
+
+
+def _resolve_torchvision_weights(
+    base_model_id: str,
+    weights: str,
+    *,
+    resnet_weights: Any,
+    vit_weights: Any,
+) -> tuple[Any, str]:
+    requested = str(weights)
+    if requested.lower() == "none":
+        return None, "none"
+    enum = resnet_weights if base_model_id == "vision_resnet50" else vit_weights
+    if requested.lower() == "default":
+        selected = enum.DEFAULT
+    else:
+        key = requested.split(".")[-1]
+        try:
+            selected = enum[key]
+        except KeyError as exc:
+            raise ValueError(
+                f"unsupported weights={weights!r} for base_model_id={base_model_id}"
+            ) from exc
+    return selected, f"{enum.__name__}.{selected.name}"
 
 
 def _torchvision_backend(
@@ -707,30 +347,58 @@ def _torchvision_backend(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], dict[str, Any]]:
     import torch
     import torch.nn.functional as functional
+    import torchvision
     from torchvision.models import ResNet50_Weights, ViT_B_16_Weights, resnet50, vit_b_16
 
+    if int(batch_size) < 1:
+        raise ValueError("vision extraction batch_size must be positive")
+    resolved_device = torch.device(device)
+    if resolved_device.type not in {"cpu", "cuda"}:
+        raise ValueError("vision extraction device must be CPU or CUDA")
+    if resolved_device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA extraction was requested but CUDA is unavailable")
+    torch.manual_seed(0)
+    if resolved_device.type == "cuda":
+        torch.cuda.manual_seed_all(0)
+    torch.use_deterministic_algorithms(True, warn_only=False)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.set_float32_matmul_precision("highest")
+    selected_weights, resolved_weights = _resolve_torchvision_weights(
+        base_model_id,
+        weights,
+        resnet_weights=ResNet50_Weights,
+        vit_weights=ViT_B_16_Weights,
+    )
     if base_model_id == "vision_resnet50":
-        selected_weights = None if weights == "none" else ResNet50_Weights.DEFAULT
         model = resnet50(weights=selected_weights)
         feature_dim = int(model.fc.in_features)
     elif base_model_id == "vision_vit_b16":
-        selected_weights = None if weights == "none" else ViT_B_16_Weights.DEFAULT
         model = vit_b_16(weights=selected_weights)
         feature_dim = int(model.hidden_dim)
     else:
         raise ValueError(f"unsupported vision base_model_id: {base_model_id}")
 
     model.eval()
-    model.to(device)
-    mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32, device=device)
-    std = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32, device=device)
+    weights_sha256 = _state_dict_sha256(model.state_dict())
+    model.to(resolved_device)
+    mean = torch.tensor(
+        [0.485, 0.456, 0.406], dtype=torch.float32, device=resolved_device
+    )
+    std = torch.tensor(
+        [0.229, 0.224, 0.225], dtype=torch.float32, device=resolved_device
+    )
     logits_parts: list[NDArray[np.float64]] = []
     feature_parts: list[NDArray[np.float64]] = []
 
     with torch.inference_mode():
         for start in range(0, len(images), int(batch_size)):
             batch = np.asarray(images[start : start + int(batch_size)], dtype=np.float32)
-            tensor = torch.from_numpy(batch).permute(0, 3, 1, 2).to(device) / 255.0
+            tensor = (
+                torch.from_numpy(batch).permute(0, 3, 1, 2).to(resolved_device) / 255.0
+            )
             tensor = functional.interpolate(
                 tensor,
                 size=(224, 224),
@@ -759,12 +427,34 @@ def _torchvision_backend(
             logits_parts.append(logits.cpu().numpy().astype(float))
             feature_parts.append(features.cpu().numpy().astype(float))
 
+    policy = {
+        "schema_version": VISION_EXTRACTION_POLICY_SCHEMA,
+        "backend": "torchvision",
+        "base_model_id": base_model_id,
+        "resolved_weights": resolved_weights,
+        "weights_sha256": weights_sha256,
+        "batch_size": int(batch_size),
+        "device_type": resolved_device.type,
+        "dtype": "float32",
+        "preprocessing_id": "torchvision_imagenet_rgb_resize224_bilinear_v1",
+        "torch_version": str(torch.__version__),
+        "torchvision_version": str(torchvision.__version__),
+        "cuda_version": str(torch.version.cuda or "none"),
+        "cudnn_version": str(torch.backends.cudnn.version() or "none"),
+        "deterministic_algorithms": bool(torch.are_deterministic_algorithms_enabled()),
+        "cudnn_deterministic": bool(torch.backends.cudnn.deterministic),
+        "cudnn_benchmark": bool(torch.backends.cudnn.benchmark),
+        "cuda_matmul_allow_tf32": bool(torch.backends.cuda.matmul.allow_tf32),
+        "cudnn_allow_tf32": bool(torch.backends.cudnn.allow_tf32),
+    }
     return np.vstack(logits_parts), np.vstack(feature_parts), {
         "backend": "torchvision",
-        "weights": weights,
+        "weights": resolved_weights,
         "base_model_id": base_model_id,
         "feature_dim": feature_dim,
         "logit_dim": 1000,
+        "extraction_policy": policy,
+        "extraction_policy_fingerprint": vision_extraction_policy_fingerprint(policy),
     }
 
 
@@ -794,6 +484,114 @@ def extract_vision_features(
         )
     raise ValueError("backend must be 'torchvision' or 'pixel_stats'")
 
+
+def materialize_cifar10_training_source(
+    *,
+    clean_torchvision_root: str | Path,
+    download_clean: bool,
+    base_model_id: str,
+    output_root: str | Path,
+    split_dir: str | Path,
+    backend: str = "torchvision",
+    weights: str = "default",
+    batch_size: int = 128,
+    device: str = "cpu",
+    seed: int = 0,
+    source_counts: dict[str, int] | None = None,
+    max_source_samples: int | None = None,
+    overwrite: bool = False,
+) -> MaterializedVisionSource:
+    """Materialize the CIFAR-10 training split for fitting and calibration roles."""
+
+    images, labels = load_clean_cifar10_torchvision(
+        root=clean_torchvision_root,
+        download=download_clean,
+        train=True,
+    )
+    if max_source_samples is not None:
+        limit = int(max_source_samples)
+        if limit < 1:
+            raise ValueError("max_source_samples must be positive")
+        images = images[:limit]
+        labels = labels[:limit]
+    source_complete = max_source_samples is None and len(labels) == _CIFAR10_TRAIN_N
+    cache_path = Path(output_root) / "cifar10c" / base_model_id / "train.npz"
+    split_path = Path(split_dir) / f"cifar10c_source_train_{base_model_id}.npz"
+    if cache_path.exists() and split_path.exists() and not overwrite:
+        cache = load_vision_cache(cache_path)
+        _load_existing_split_manifest(
+            split_path,
+            expected_dataset=f"cifar10c_source_train_{base_model_id}",
+            n_total=cache.n,
+        )
+        return MaterializedVisionSource(
+            source_cache=cache_path,
+            source_split_manifest=split_path,
+            source_n=cache.n,
+            base_model_id=base_model_id,
+            backend=str(cache.metadata.get("backend", backend)),
+        )
+
+    logits, features, source_meta = extract_vision_features(
+        images,
+        base_model_id=base_model_id,
+        backend=backend,
+        weights=weights,
+        batch_size=batch_size,
+        device=device,
+    )
+    cache = VisionCache(
+        logits=logits,
+        features=features,
+        y=labels,
+        sample_ids=np.asarray([f"cifar10:train:{idx}" for idx in range(len(labels))]),
+        groups={"domain": np.full(len(labels), "clean_train")},
+        metadata={
+            **source_meta,
+            "dataset": "cifar10",
+            "source_domain": "clean_train",
+            "cache_role": "source_train_pool",
+            "task_class_count": 10,
+            "head_policy": "linear_probe",
+            **_scope_metadata(
+                actual_n=len(labels),
+                expected_n=_CIFAR10_TRAIN_N,
+                cache_complete=source_complete,
+                plan_cache_complete=source_complete,
+                scope_reason=(
+                    "full_cifar10_training_split"
+                    if source_complete
+                    else "cifar10_training_sample_limited"
+                ),
+                max_source_samples=max_source_samples,
+            ),
+        },
+    )
+    save_vision_cache(cache, cache_path, overwrite=overwrite)
+    manifest = build_random_split_manifest(
+        dataset=f"cifar10c_source_train_{base_model_id}",
+        n_total=cache.n,
+        counts=_validate_counts(
+            source_counts or _default_source_counts(cache.n),
+            n=cache.n,
+            label="source",
+        ),
+        seed=int(seed),
+        metadata={
+            "source_cache_fingerprint": cache.scientific_fingerprint(),
+            "base_model_id": base_model_id,
+            "backend": backend,
+            "fit_roles_fixed_across_scientific_seeds": True,
+        },
+    )
+    save_split_manifest(manifest, split_path, overwrite=overwrite)
+    return MaterializedVisionSource(
+        source_cache=cache_path,
+        source_split_manifest=split_path,
+        source_n=cache.n,
+        base_model_id=base_model_id,
+        backend=backend,
+    )
 
 def _target_images_for_severity(
     *,
@@ -944,7 +742,7 @@ def materialize_cifar10c_bundle(
             ),
             seed=seed,
             metadata={
-                "source_cache": str(source_cache_path),
+                "source_cache_fingerprint": source_cache.scientific_fingerprint(),
                 "base_model_id": base_model_id,
                 "backend": backend,
             },
@@ -1039,7 +837,7 @@ def materialize_cifar10c_bundle(
             ),
             seed=seed,
             metadata={
-                "target_cache": str(target_cache_path),
+                "target_cache_fingerprint": target_cache.scientific_fingerprint(),
                 "base_model_id": base_model_id,
                 "backend": backend,
                 "severity": int(severity),
@@ -1056,482 +854,4 @@ def materialize_cifar10c_bundle(
         base_model_id=base_model_id,
         backend=backend,
         severity=int(severity),
-    )
-
-
-def _materialize_imagenet_source(
-    *,
-    source_root: str | Path,
-    class_to_idx: dict[str, int],
-    base_model_id: str,
-    output_root: str | Path,
-    split_dir: str | Path,
-    backend: str,
-    weights: str,
-    batch_size: int,
-    device: str,
-    seed: int,
-    source_counts: dict[str, int] | None,
-    image_size: int,
-    max_source_samples_per_class: int | None,
-    overwrite: bool,
-) -> tuple[Path, Path, int]:
-    output_root = Path(output_root)
-    split_dir = Path(split_dir)
-    source_cache_path = output_root / "imagenet_val" / base_model_id / "clean.npz"
-    source_split_path = split_dir / "imagenet_val_source.npz"
-
-    if source_cache_path.exists() and not overwrite:
-        source_cache = load_vision_cache(source_cache_path)
-    else:
-        images, labels, domains, sample_ids = load_imagenet_folder_images(
-            source_root,
-            class_to_idx=class_to_idx,
-            image_size=image_size,
-            max_samples_per_class=max_source_samples_per_class,
-        )
-        class_count = len(class_to_idx)
-        expected_selected_n = class_count * _IMAGENET_VAL_PER_CLASS
-        expected_plan_n = _IMAGENET_CLASS_COUNT * _IMAGENET_VAL_PER_CLASS
-        cache_complete = (
-            max_source_samples_per_class is None
-            and len(labels) == expected_selected_n
-        )
-        plan_cache_complete = (
-            cache_complete
-            and class_count == _IMAGENET_CLASS_COUNT
-            and len(labels) == expected_plan_n
-        )
-        logits, features, metadata = extract_vision_features(
-            images,
-            base_model_id=base_model_id,
-            backend=backend,
-            weights=weights,
-            batch_size=batch_size,
-            device=device,
-        )
-        source_cache = VisionCache(
-            logits=logits,
-            features=features,
-            y=labels,
-            sample_ids=sample_ids,
-            groups={"domain": domains},
-            metadata={
-                **metadata,
-                "dataset": "imagenet_val",
-                "source_domain": "imagenet_val",
-                "cache_role": "source",
-                "source_root": str(source_root),
-                "image_size": int(image_size),
-                **_scope_metadata(
-                    actual_n=len(labels),
-                    expected_n=expected_plan_n,
-                    cache_complete=cache_complete,
-                    plan_cache_complete=plan_cache_complete,
-                    scope_reason=(
-                        "full_imagenet_val"
-                        if plan_cache_complete
-                        else "imagenet_val_class_or_sample_subset"
-                    ),
-                    class_count=class_count,
-                    expected_plan_class_count=_IMAGENET_CLASS_COUNT,
-                    max_source_samples_per_class=max_source_samples_per_class,
-                ),
-            },
-        )
-        save_vision_cache(source_cache, source_cache_path, overwrite=overwrite)
-
-    if source_split_path.exists() and not overwrite:
-        source_manifest = load_split_manifest(source_split_path)
-        if source_manifest.dataset != "imagenet_val_source":
-            raise ValueError(
-                f"existing ImageNet source split has unexpected dataset={source_manifest.dataset}"
-            )
-    else:
-        source_manifest = build_random_split_manifest(
-            dataset="imagenet_val_source",
-            n_total=len(source_cache.y),
-            counts=_validate_counts(
-                source_counts or _default_source_counts(len(source_cache.y)),
-                n=len(source_cache.y),
-                label="source",
-            ),
-            seed=seed,
-            metadata={
-                "source_cache": str(source_cache_path),
-                "source_root": str(source_root),
-                "backend": backend,
-            },
-        )
-        save_split_manifest(source_manifest, source_split_path, overwrite=overwrite)
-    return source_cache_path, source_split_path, len(source_cache.y)
-
-
-def materialize_imagenetc_bundle(
-    *,
-    archive: str | Path,
-    source_root: str | Path,
-    class_index_json: str | Path,
-    base_model_id: str,
-    severity: int,
-    output_root: str | Path,
-    split_dir: str | Path,
-    archive_id: str | None = None,
-    corruptions: Iterable[str] | None = None,
-    backend: str = "torchvision",
-    weights: str = "default",
-    batch_size: int = 128,
-    device: str = "cpu",
-    seed: int = 0,
-    source_counts: dict[str, int] | None = None,
-    target_counts: dict[str, int] | None = None,
-    image_size: int = 224,
-    max_source_samples_per_class: int | None = None,
-    max_target_samples_per_class: int | None = None,
-    overwrite: bool = False,
-) -> MaterializedVisionBundle:
-    """Materialize ImageNet-C target caches from a corruption-category tar archive."""
-
-    class_to_idx = load_imagenet_class_index(class_index_json)
-    archive_id = archive_id or Path(archive).stem
-    intensity_label = f"{archive_id}_severity_{int(severity)}"
-    source_cache_path, source_split_path, source_n = _materialize_imagenet_source(
-        source_root=source_root,
-        class_to_idx=class_to_idx,
-        base_model_id=base_model_id,
-        output_root=output_root,
-        split_dir=split_dir,
-        backend=backend,
-        weights=weights,
-        batch_size=batch_size,
-        device=device,
-        seed=seed,
-        source_counts=source_counts,
-        image_size=image_size,
-        max_source_samples_per_class=max_source_samples_per_class,
-        overwrite=overwrite,
-    )
-    output_root = Path(output_root)
-    split_dir = Path(split_dir)
-    target_cache_path = output_root / "imagenetc" / base_model_id / f"{intensity_label}.npz"
-    target_split_path = split_dir / f"imagenetc_{intensity_label}.npz"
-    if int(severity) == 0:
-        source_cache = load_vision_cache(source_cache_path)
-        expected_plan_n = _IMAGENET_CLASS_COUNT * _IMAGENET_VAL_PER_CLASS
-        cache_complete = bool(source_cache.metadata.get("cache_complete", False))
-        plan_cache_complete = bool(source_cache.metadata.get("plan_cache_complete", False))
-        target_cache = VisionCache(
-            logits=source_cache.logits,
-            features=source_cache.features,
-            y=source_cache.y,
-            sample_ids=np.asarray(
-                [
-                    f"imagenetc:{archive_id}:severity_0:{idx}"
-                    for idx in range(source_cache.n)
-                ]
-            ),
-            groups={"domain": np.full(source_cache.n, "clean")},
-            metadata={
-                "backend": source_cache.metadata.get("backend", backend),
-                "weights": source_cache.metadata.get("weights", weights),
-                "base_model_id": base_model_id,
-                "feature_dim": source_cache.metadata.get("feature_dim"),
-                "logit_dim": source_cache.metadata.get("logit_dim"),
-                "dataset": "imagenetc",
-                "archive_id": archive_id,
-                "severity": 0,
-                "corruptions": ["clean"],
-                "cache_role": "target",
-                "source_cache": str(source_cache_path),
-                "image_size": int(image_size),
-                **_scope_metadata(
-                    actual_n=source_cache.n,
-                    expected_n=expected_plan_n,
-                    cache_complete=cache_complete,
-                    plan_cache_complete=plan_cache_complete,
-                    scope_reason=(
-                        "full_clean_imagenet_val_as_imagenetc_target"
-                        if plan_cache_complete
-                        else "clean_imagenet_val_target_class_or_sample_subset"
-                    ),
-                    class_count=len(class_to_idx),
-                    expected_plan_class_count=_IMAGENET_CLASS_COUNT,
-                    max_target_samples_per_class=max_source_samples_per_class,
-                ),
-            },
-        )
-        save_vision_cache(target_cache, target_cache_path, overwrite=overwrite)
-        if target_split_path.exists() and not overwrite:
-            target_manifest = _load_existing_split_manifest(
-                target_split_path,
-                expected_dataset=f"imagenetc_{intensity_label}",
-                n_total=target_cache.n,
-            )
-        else:
-            target_manifest = build_random_split_manifest(
-                dataset=f"imagenetc_{intensity_label}",
-                n_total=len(target_cache.y),
-                counts=_validate_counts(
-                    target_counts or _default_target_counts(len(target_cache.y)),
-                    n=len(target_cache.y),
-                    label="target",
-                ),
-                seed=seed,
-                metadata={
-                    "target_cache": str(target_cache_path),
-                    "archive_id": archive_id,
-                    "severity": int(severity),
-                    "backend": backend,
-                },
-            )
-            save_split_manifest(target_manifest, target_split_path, overwrite=overwrite)
-        return MaterializedVisionBundle(
-            source_cache=source_cache_path,
-            target_cache=target_cache_path,
-            source_split_manifest=source_split_path,
-            target_split_manifest=target_split_path,
-            source_n=source_n,
-            target_n=len(target_cache.y),
-            base_model_id=base_model_id,
-            backend=backend,
-            severity=int(severity),
-        )
-    images, labels, domains, sample_ids, observed_corruptions = load_imagenetc_tar_images(
-        archive,
-        class_to_idx=class_to_idx,
-        severity=severity,
-        corruptions=corruptions,
-        image_size=image_size,
-        max_samples_per_class=max_target_samples_per_class,
-    )
-    class_count = len(class_to_idx)
-    expected_selected_n = (
-        len(observed_corruptions) * class_count * _IMAGENET_VAL_PER_CLASS
-    )
-    expected_plan_n = (
-        len(observed_corruptions) * _IMAGENET_CLASS_COUNT * _IMAGENET_VAL_PER_CLASS
-    )
-    cache_complete = (
-        bool(observed_corruptions)
-        and max_target_samples_per_class is None
-        and len(labels) == expected_selected_n
-    )
-    plan_cache_complete = (
-        cache_complete
-        and corruptions is None
-        and class_count == _IMAGENET_CLASS_COUNT
-        and len(labels) == expected_plan_n
-    )
-    logits, features, metadata = extract_vision_features(
-        images,
-        base_model_id=base_model_id,
-        backend=backend,
-        weights=weights,
-        batch_size=batch_size,
-        device=device,
-    )
-    target_cache = VisionCache(
-        logits=logits,
-        features=features,
-        y=labels,
-        sample_ids=sample_ids,
-        groups={"domain": domains},
-        metadata={
-            **metadata,
-            "dataset": "imagenetc",
-            "archive_id": archive_id,
-            "severity": int(severity),
-            "corruptions": observed_corruptions,
-            "cache_role": "target",
-            "image_size": int(image_size),
-            **_scope_metadata(
-                actual_n=len(labels),
-                expected_n=expected_plan_n,
-                cache_complete=cache_complete,
-                plan_cache_complete=plan_cache_complete,
-                scope_reason=(
-                    "full_imagenetc_archive"
-                    if plan_cache_complete
-                    else "imagenetc_class_sample_or_corruption_subset"
-                ),
-                class_count=class_count,
-                expected_plan_class_count=_IMAGENET_CLASS_COUNT,
-                observed_corruption_count=len(observed_corruptions),
-                explicit_corruption_subset=corruptions is not None,
-                max_target_samples_per_class=max_target_samples_per_class,
-            ),
-        },
-    )
-    save_vision_cache(target_cache, target_cache_path, overwrite=overwrite)
-    if target_split_path.exists() and not overwrite:
-        target_manifest = _load_existing_split_manifest(
-            target_split_path,
-            expected_dataset=f"imagenetc_{intensity_label}",
-            n_total=target_cache.n,
-        )
-    else:
-        target_manifest = build_random_split_manifest(
-            dataset=f"imagenetc_{intensity_label}",
-            n_total=len(target_cache.y),
-            counts=_validate_counts(
-                target_counts or _default_target_counts(len(target_cache.y)),
-                n=len(target_cache.y),
-                label="target",
-            ),
-            seed=seed,
-            metadata={
-                "target_cache": str(target_cache_path),
-                "archive_id": archive_id,
-                "severity": int(severity),
-                "backend": backend,
-            },
-        )
-        save_split_manifest(target_manifest, target_split_path, overwrite=overwrite)
-    return MaterializedVisionBundle(
-        source_cache=source_cache_path,
-        target_cache=target_cache_path,
-        source_split_manifest=source_split_path,
-        target_split_manifest=target_split_path,
-        source_n=source_n,
-        target_n=len(target_cache.y),
-        base_model_id=base_model_id,
-        backend=backend,
-        severity=int(severity),
-    )
-
-
-def materialize_imagenet_sketch_bundle(
-    *,
-    archive: str | Path,
-    source_root: str | Path,
-    class_index_json: str | Path,
-    base_model_id: str,
-    output_root: str | Path,
-    split_dir: str | Path,
-    backend: str = "torchvision",
-    weights: str = "default",
-    batch_size: int = 128,
-    device: str = "cpu",
-    seed: int = 0,
-    source_counts: dict[str, int] | None = None,
-    target_counts: dict[str, int] | None = None,
-    image_size: int = 224,
-    max_source_samples_per_class: int | None = None,
-    max_target_samples_per_class: int | None = None,
-    overwrite: bool = False,
-) -> MaterializedVisionBundle:
-    """Materialize ImageNet-Sketch target cache from the official zip archive."""
-
-    class_to_idx = load_imagenet_class_index(class_index_json)
-    source_cache_path, source_split_path, source_n = _materialize_imagenet_source(
-        source_root=source_root,
-        class_to_idx=class_to_idx,
-        base_model_id=base_model_id,
-        output_root=output_root,
-        split_dir=split_dir,
-        backend=backend,
-        weights=weights,
-        batch_size=batch_size,
-        device=device,
-        seed=seed,
-        source_counts=source_counts,
-        image_size=image_size,
-        max_source_samples_per_class=max_source_samples_per_class,
-        overwrite=overwrite,
-    )
-    images, labels, domains, sample_ids = load_imagenet_sketch_zip_images(
-        archive,
-        class_to_idx=class_to_idx,
-        image_size=image_size,
-        max_samples_per_class=max_target_samples_per_class,
-    )
-    class_count = len(class_to_idx)
-    observed_target_class_count = int(len(np.unique(labels)))
-    expected_plan_n = _IMAGENET_CLASS_COUNT * _IMAGENET_SKETCH_PER_CLASS
-    cache_complete = (
-        max_target_samples_per_class is None
-        and observed_target_class_count == class_count
-        and len(labels) >= class_count
-    )
-    plan_cache_complete = (
-        cache_complete
-        and class_count == _IMAGENET_CLASS_COUNT
-        and observed_target_class_count == _IMAGENET_CLASS_COUNT
-    )
-    logits, features, metadata = extract_vision_features(
-        images,
-        base_model_id=base_model_id,
-        backend=backend,
-        weights=weights,
-        batch_size=batch_size,
-        device=device,
-    )
-    output_root = Path(output_root)
-    split_dir = Path(split_dir)
-    target_cache_path = output_root / "imagenet_sketch" / base_model_id / "sketch.npz"
-    target_split_path = split_dir / "imagenet_sketch_target.npz"
-    target_cache = VisionCache(
-        logits=logits,
-        features=features,
-        y=labels,
-        sample_ids=sample_ids,
-        groups={"domain": domains},
-        metadata={
-            **metadata,
-            "dataset": "imagenet_sketch",
-            "target_domain": "sketch",
-            "cache_role": "target",
-            "image_size": int(image_size),
-            **_scope_metadata(
-                actual_n=len(labels),
-                expected_n=expected_plan_n,
-                cache_complete=cache_complete,
-                plan_cache_complete=plan_cache_complete,
-                scope_reason=(
-                    "full_imagenet_sketch"
-                    if plan_cache_complete
-                    else "imagenet_sketch_class_or_sample_subset"
-                ),
-                class_count=class_count,
-                observed_target_class_count=observed_target_class_count,
-                expected_plan_class_count=_IMAGENET_CLASS_COUNT,
-                expected_min_samples_per_class=_IMAGENET_SKETCH_PER_CLASS,
-                max_target_samples_per_class=max_target_samples_per_class,
-            ),
-        },
-    )
-    save_vision_cache(target_cache, target_cache_path, overwrite=overwrite)
-    if target_split_path.exists() and not overwrite:
-        target_manifest = _load_existing_split_manifest(
-            target_split_path,
-            expected_dataset="imagenet_sketch_target",
-            n_total=target_cache.n,
-        )
-    else:
-        target_manifest = build_random_split_manifest(
-            dataset="imagenet_sketch_target",
-            n_total=len(target_cache.y),
-            counts=_validate_counts(
-                target_counts or _default_target_counts(len(target_cache.y)),
-                n=len(target_cache.y),
-                label="target",
-            ),
-            seed=seed,
-            metadata={
-                "target_cache": str(target_cache_path),
-                "target_domain": "sketch",
-                "backend": backend,
-            },
-        )
-        save_split_manifest(target_manifest, target_split_path, overwrite=overwrite)
-    return MaterializedVisionBundle(
-        source_cache=source_cache_path,
-        target_cache=target_cache_path,
-        source_split_manifest=source_split_path,
-        target_split_manifest=target_split_path,
-        source_n=source_n,
-        target_n=len(target_cache.y),
-        base_model_id=base_model_id,
-        backend=backend,
-        severity=1,
     )

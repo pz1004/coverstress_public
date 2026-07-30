@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import yaml
+from numpy.typing import NDArray
 
 
 def ensure_dir(path: str | Path) -> Path:
@@ -47,6 +48,41 @@ def stable_hash(value: Any, *, length: int = 16) -> str:
     return digest[:length]
 
 
+def array_sha256(value: NDArray[Any]) -> str:
+    """Hash an array by dtype, shape, and exact C-contiguous bytes."""
+
+    array = np.ascontiguousarray(np.asarray(value))
+    digest = hashlib.sha256()
+    digest.update(str(array.dtype).encode("utf-8"))
+    digest.update(stable_json_dumps(list(array.shape)).encode("utf-8"))
+    if array.dtype.kind in {"O", "U", "S"}:
+        digest.update(stable_json_dumps(array.tolist()).encode("utf-8"))
+    else:
+        digest.update(memoryview(array).cast("B"))
+    return digest.hexdigest()
+
+
+def scientific_metadata(value: Any) -> Any:
+    """Remove operational paths before computing a scientific identity."""
+
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for raw_key, item in value.items():
+            key = str(raw_key)
+            lowered = key.lower()
+            if lowered in {"cache_path", "source_cache", "target_cache"}:
+                continue
+            if lowered.endswith(("_path", "_root", "_dir", "_manifest")):
+                continue
+            cleaned[key] = scientific_metadata(item)
+        return cleaned
+    if isinstance(value, (list, tuple)):
+        return [scientific_metadata(item) for item in value]
+    if isinstance(value, Path):
+        raise ValueError("operational paths cannot enter scientific metadata")
+    return to_builtin(value)
+
+
 def load_yaml(path: str | Path) -> dict[str, Any]:
     with Path(path).open("r", encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
@@ -68,11 +104,15 @@ def read_json(path: str | Path) -> dict[str, Any]:
 
 
 def config_hash(config: dict[str, Any]) -> str:
-    return stable_hash(config, length=16)
+    """Hash scientific configuration independently of operational locations."""
+
+    return stable_hash(scientific_metadata(config), length=16)
 
 
 def cell_id(parts: dict[str, Any]) -> str:
-    return stable_hash(parts, length=20)
+    """Identify a scientific cell independently of its workspace location."""
+
+    return stable_hash(scientific_metadata(parts), length=20)
 
 
 def split_id(role: str, *, seed: int, n: int, dataset: str, rho: float | None = None) -> str:

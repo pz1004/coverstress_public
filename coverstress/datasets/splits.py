@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from coverstress.utils import stable_hash
+from coverstress.utils import scientific_metadata, stable_hash
 
 SPLIT_ROLES = (
     "source_train",
@@ -52,7 +52,7 @@ class SplitManifest:
                 "dataset": self.dataset,
                 "split_manifest_id": self.split_manifest_id,
                 "splits": {role: self.splits[role].tolist() for role in sorted(self.splits)},
-                "metadata": self.metadata,
+                "metadata": scientific_metadata(self.metadata),
             },
             length=20,
         )

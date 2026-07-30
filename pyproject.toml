@@ -4,15 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coverstress"
-version = "0.1.0"
-description = "Synthetic stress-test harness for conformal coverage under distribution shift."
+version = "0.2.0"
+description = "Fail-closed evaluation infrastructure for conformal prediction under shift."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "CoverStress contributors" }]
+license = { file = "LICENSE" }
 dependencies = [
   "numpy>=1.26,<3",
   "scipy>=1.13,<2",
   "scikit-learn>=1.5,<2",
+  "threadpoolctl>=3.5,<4",
   "pandas>=2.2,<3",
   "PyYAML>=6,<7",
   "matplotlib>=3.8,<4",
@@ -33,6 +35,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "pytest>=8,<9",
+  "pytest-cov>=5,<7",
   "ruff>=0.15,<1",
 ]
 
@@ -42,9 +45,15 @@ coverstress = "coverstress.cli:main"
 [tool.setuptools.packages.find]
 include = ["coverstress*"]
 
+[tool.setuptools.package-data]
+"coverstress.resources" = ["**/*.yaml", "**/*.csv", "**/*.npz"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.coverage.run]
+branch = true
 
 [tool.ruff]
 line-length = 100

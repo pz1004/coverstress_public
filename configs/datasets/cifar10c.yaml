@@ -1,12 +1,24 @@
 dataset: cifar10c
 tier: vision
 raw_root: data/raw/cifar10c
-source_cache_template: data/processed/vision/cifar10c/{base_model_id}/clean.npz
+source_cache_template: data/processed/vision/cifar10c/{base_model_id}/train.npz
 target_cache_template: data/processed/vision/cifar10c/{base_model_id}/{intensity_label}.npz
-source_split_manifest: coverstress/datasets/splits/cifar10c_source.npz
+source_split_manifest_template: coverstress/datasets/splits/cifar10c_source_train_{base_model_id}.npz
 target_split_manifest_template: coverstress/datasets/splits/cifar10c_{intensity_label}.npz
 corruption_severities: [0, 1, 2, 3, 4, 5]
 base_model_ids: [vision_resnet50, vision_vit_b16]
+class_count: 10
+task_head_policy: linear_probe
+identity_aware_splits: true
+head_fit_seed: 0
+linear_probe_regularization_grid: [0.00001, 0.0001, 0.001]
+target_identity_counts:
+  source_train: 0
+  source_tune: 0
+  source_cal: 0
+  target_adapt_unlabeled: 2000
+  c2st_pool: 2000
+  target_test: 6000
 split_manifest_dir: coverstress/datasets/splits
 target_adapt_unlabeled_fraction: 0.2
 c2st_pool_fraction: 0.2
@@ -19,6 +31,11 @@ latency:
   warmup: 0
   repeats: 0
 method_params:
+  raps:
+    lambda_grid: [0.001, 0.01, 0.1]
+    k_reg_grid: [1, 3, 5]
+    coverage_tolerance: 0.02
+    selection_seed: 0
   lr_qr:
     lambda_reg: 0.01
     max_iter: 20

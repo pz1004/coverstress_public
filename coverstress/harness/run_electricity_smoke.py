@@ -20,6 +20,7 @@ from coverstress.methods.time_series import (
     DEFAULT_HORIZONS,
     CPTCIntervalResult,
     TimeSeriesIntervalResult,
+    require_temporal_method_identity,
 )
 from coverstress.metrics.divergence import c2st_auc
 from coverstress.types import ResultRecord
@@ -137,8 +138,7 @@ def _run_multihorizon_method(
             horizons=bundle.horizons,
             **method_params,
         )
-    adapter_name = "mscp" if method_name == "split" else method_name
-    method = get_method(adapter_name)
+    method = get_method(require_temporal_method_identity(method_name))
     return method.run(
         alpha=alpha,
         y_cal=bundle.y_cal,

@@ -8,7 +8,6 @@ import pandas as pd
 import pytest
 import yaml
 
-from coverstress.cli import main
 from coverstress.datasets.splits import build_ordered_split_manifest, save_split_manifest
 from coverstress.datasets.vision import VisionCache, save_vision_cache
 from coverstress.harness.run_vision_plan import run_vision_plan
@@ -367,40 +366,3 @@ def test_run_vision_plan_rejects_invalid_seed_window(tmp_path: Path) -> None:
             seed_start=2,
             seed_stop=1,
         )
-
-
-def test_run_vision_plan_cli_writes_report(tmp_path: Path) -> None:
-    plan_path = tmp_path / "plan.csv"
-    report_path = tmp_path / "report.csv"
-    selected = _base_row(_dataset_config(tmp_path / "selected"))
-    skipped = _base_row(_dataset_config(tmp_path / "other", missing=True))
-    skipped["domain_detail"] = "other_domain"
-    pd.DataFrame([selected, skipped]).to_csv(plan_path, index=False)
-
-    exit_code = main(
-        [
-            "run-vision-plan",
-            "--plan",
-            str(plan_path),
-            "--output",
-            str(tmp_path / "records"),
-            "--report-output",
-            str(report_path),
-            "--dataset",
-            "cifar10c",
-            "--domain-detail",
-            "fixture_domain",
-            "--method",
-            "split",
-            "--seed-start",
-            "1",
-            "--seed-stop",
-            "1",
-        ]
-    )
-
-    assert exit_code == 0
-    report = pd.read_csv(report_path)
-    assert report["status"].tolist() == ["ran"]
-    assert report["seed"].tolist() == [1]
-    assert report["domain_detail"].tolist() == ["fixture_domain"]

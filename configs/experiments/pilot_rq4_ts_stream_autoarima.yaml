@@ -22,7 +22,6 @@ noise_scale: 0.25
 ensemble_size: 2
 c2st_sample_n: 192
 methods:
-  - split
   - enbpi
   - aci
   - agaci

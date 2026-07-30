@@ -41,11 +41,12 @@ REQUIRED_CONFIGS = [
     "configs/experiments/rq4.yaml",
     "configs/experiments/rq5.yaml",
 ]
+PUBLIC_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_required_guide_configs_exist_and_parse() -> None:
     for item in REQUIRED_CONFIGS:
-        path = Path(item)
+        path = PUBLIC_ROOT / item
         assert path.exists(), item
         parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert isinstance(parsed, dict), item

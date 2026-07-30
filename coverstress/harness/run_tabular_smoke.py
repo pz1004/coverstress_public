@@ -13,6 +13,7 @@ from coverstress.basemodels import get_base_model
 from coverstress.datasets.splits import load_split_manifest
 from coverstress.datasets.tabular import read_table
 from coverstress.methods import get_method
+from coverstress.methods.external import tune_raps
 from coverstress.metrics.coverage import empirical_coverage, signed_gap, worst_slice_coverage
 from coverstress.metrics.divergence import c2st_auc
 from coverstress.slices.structural import class_slicer
@@ -247,7 +248,37 @@ def run_tabular_smoke(config: dict[str, Any], *, output: str | Path) -> list[Res
         for method_name in methods:
             if method_name == "weighted_oracle":
                 raise ValueError("weighted_oracle requires a generator density ratio")
-            method = get_method(method_name)
+            selection_provenance = None
+            if method_name == "raps":
+                raps_params = dict(config.get("method_params", {}).get("raps", {}))
+                selection = tune_raps(
+                    proba_source_tune,
+                    y_source_tune,
+                    alpha=alpha,
+                    penalty_grid=tuple(
+                        float(value)
+                        for value in raps_params.get(
+                            "lambda_grid",
+                            raps_params.get("penalty_grid", (0.001, 0.01, 0.1)),
+                        )
+                    ),
+                    k_reg_grid=tuple(
+                        int(value)
+                        for value in raps_params.get("k_reg_grid", (1, 3, 5))
+                    ),
+                    seed=int(raps_params.get("selection_seed", 0)),
+                    coverage_tolerance=float(
+                        raps_params.get("coverage_tolerance", 0.02)
+                    ),
+                )
+                method = get_method(
+                    method_name,
+                    penalty=selection.penalty,
+                    k_reg=selection.k_reg,
+                )
+                selection_provenance = selection.provenance
+            else:
+                method = get_method(method_name)
             result = method.run(
                 proba_cal,
                 y_source_cal,
@@ -350,6 +381,13 @@ def run_tabular_smoke(config: dict[str, Any], *, output: str | Path) -> list[Res
                 lib_versions=lib_versions(),
                 base_model_fingerprint=model.fingerprint(),
                 runtime=0.0,
+                class_count=int(proba_test.shape[1]),
+                normalized_set_size=float(result.mean_set_size)
+                / float(proba_test.shape[1]),
+                method_selection_provenance=selection_provenance,
+                split_fingerprint=split_manifest_id,
+                task_head_identifier=f"{base_model_id}:binary_head",
+                source_target_identity_policy="declared_source_target_snapshot_manifests",
             )
             records.append(record)
             write_json(output_path / f"{record.cell_id}.json", to_builtin(record))

@@ -1,17 +1,28 @@
+import importlib.util
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
 
-from scripts import download_datasets
+PUBLIC_ROOT = Path(__file__).resolve().parents[1]
+DOWNLOAD_SCRIPT = PUBLIC_ROOT / "scripts/download_datasets.py"
+SPEC = importlib.util.spec_from_file_location(
+    "coverstress_public_download_datasets",
+    DOWNLOAD_SCRIPT,
+)
+assert SPEC is not None and SPEC.loader is not None
+download_datasets = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = download_datasets
+SPEC.loader.exec_module(download_datasets)
 
 
 def test_all_public_dry_run_uses_gdrive_for_imagenet_sketch() -> None:
     result = subprocess.run(
         [
             sys.executable,
-            "scripts/download_datasets.py",
+            str(DOWNLOAD_SCRIPT),
             "--datasets",
             "all-public",
             "--dry-run",
@@ -19,6 +30,7 @@ def test_all_public_dry_run_uses_gdrive_for_imagenet_sketch() -> None:
         check=True,
         capture_output=True,
         text=True,
+        cwd=PUBLIC_ROOT,
     )
     assert "[imagenet-sketch] Google Drive id=" in result.stdout
     assert "load_dataset('imagenet_sketch')" not in result.stdout

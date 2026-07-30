@@ -1,0 +1,31 @@
+schema_version: 1
+stages:
+  - id: contract
+    label: Versioned experiment contract
+    detail: Data roles, scientific keys, predictor and method provenance
+  - id: execution
+    label: Explicit result roots
+    detail: Only declared diagnostic records are candidates
+  - id: validation
+    label: Record and universe validation
+    detail: Reject invalid, missing, duplicate, unexpected, or mixed records
+  - id: freeze
+    label: Immutable evidence manifest
+    detail: Freeze expected cells, source hashes, record hashes, and checksum
+  - id: analysis
+    label: Paired and hierarchical analysis
+    detail: Reload only the included frozen universe
+  - id: gate
+    label: Predeclared escalation gate
+    detail: Authorize or block confirmatory execution
+rejection_boundaries:
+  - after: contract
+    reason: invalid contract or data-role policy
+  - after: execution
+    reason: unexpected root or pilot contamination
+  - after: validation
+    reason: invariant or scientific-cell mismatch
+  - after: freeze
+    reason: source, record, or manifest checksum mismatch
+  - after: gate
+    reason: one or more predeclared conditions fail

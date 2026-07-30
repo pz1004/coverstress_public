@@ -1,0 +1,67 @@
+schema_version: 1
+gate_id: coverstress_diagnostic_v1
+universe: diagnostic
+description: >-
+  Predeclared escalation gate for the 10-seed CoverStress conformal-shift case
+  study. Every condition must pass before a confirmatory study is authorized.
+conditions:
+  static_degradation:
+    metric: signed_gap
+    group_by:
+      - dataset
+      - base_model_id
+      - domain_detail
+      - n_cal
+      - horizon
+      - seed
+    comparison_operator: less_than_or_equal
+    baseline_by_task:
+      classification: split
+      forecasting: mscp
+    mean_signed_gap_max: -0.05
+    per_seed_signed_gap_max: -0.02
+    minimum_passing_seeds: 8
+    minimum_passing_datasets: 2
+    method_eligibility: task_baseline_only
+  predictor_interaction:
+    metric: high_minus_low_signed_gap
+    group_by:
+      - dataset
+      - method
+      - base_model_id
+      - seed
+    comparison_operator: absolute_greater_than_or_equal
+    minimum_absolute_difference: 0.05
+    minimum_direction_agreement: 8
+    minimum_passing_comparisons: 1
+    method_eligibility: all_observed_methods
+  non_oracle_signal:
+    metric:
+      - absolute_gap_improvement
+      - relative_normalized_efficiency_reduction
+    group_by:
+      - dataset
+      - method
+      - scientific_cell
+      - seed
+    comparison_operator: disjunction_of_predeclared_effect_rules
+    minimum_mean_absolute_gap_improvement: 0.01
+    minimum_improvement_fraction: 0.8
+    minimum_relative_efficiency_reduction: 0.05
+    maximum_allowed_gap_worsening: 0.01
+    minimum_passing_comparisons: 1
+    method_eligibility: fidelity_verified_non_oracle_only
+  traceability:
+    metric: planned_to_observed_coverage
+    group_by:
+      - evidence_manifest
+    comparison_operator: greater_than_or_equal
+    required_coverage: 1.0
+    require_included: true
+    require_no_exclusions: true
+    minimum_passing_manifests: 1
+    method_eligibility: all_declared_methods
+all_conditions_required: true
+decision:
+  pass: authorize_confirmatory_run
+  fail: stop_before_confirmatory_run

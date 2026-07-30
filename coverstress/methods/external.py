@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.model_selection import train_test_split
 
 from coverstress.methods.registry import register_method
 from coverstress.methods.split import (
@@ -426,12 +427,167 @@ class APSConformalMethod(TorchCPSetMethod):
 
 @register_method("raps")
 class RAPSConformalMethod(TorchCPSetMethod):
-    def __init__(self, *, library: str = "torchcp", penalty: float = 0.0, k_reg: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        library: str = "torchcp",
+        penalty: float = 0.01,
+        k_reg: int = 1,
+    ) -> None:
         if library != "torchcp":
             raise ValueError(
                 "method 'raps' currently uses the TorchCP adapter; use mapie_raps for MAPIE"
             )
+        if penalty <= 0:
+            raise ValueError("RAPS requires positive regularization")
+        if k_reg < 0:
+            raise ValueError("RAPS k_reg must be non-negative")
         super().__init__(score="raps", method_name="raps", penalty=penalty, k_reg=k_reg)
+
+
+@dataclass(frozen=True)
+class RAPSSelection:
+    """Held-out RAPS hyperparameter selection result."""
+
+    penalty: float
+    k_reg: int
+    tuning_coverage: float
+    tuning_mean_set_size: float
+    absolute_coverage_gap: float
+    candidate_within_tolerance: bool
+    fit_indices: tuple[int, ...]
+    evaluation_indices: tuple[int, ...]
+    provenance: dict[str, Any]
+
+
+def _select_raps_candidate(
+    candidates: list[dict[str, float | int]],
+    *,
+    coverage_tolerance: float,
+) -> dict[str, float | int]:
+    if not candidates:
+        raise ValueError("RAPS selection requires at least one candidate")
+    eligible = [
+        candidate
+        for candidate in candidates
+        if float(candidate["absolute_coverage_gap"]) <= float(coverage_tolerance)
+    ]
+    if eligible:
+        return min(
+            eligible,
+            key=lambda item: (
+                float(item["mean_set_size"]),
+                float(item["absolute_coverage_gap"]),
+                float(item["penalty"]),
+                int(item["k_reg"]),
+            ),
+        )
+    return min(
+        candidates,
+        key=lambda item: (
+            float(item["absolute_coverage_gap"]),
+            float(item["mean_set_size"]),
+            float(item["penalty"]),
+            int(item["k_reg"]),
+        ),
+    )
+
+
+def tune_raps(
+    proba_tune: NDArray[np.float64],
+    y_tune: NDArray[np.int64],
+    *,
+    alpha: float,
+    penalty_grid: tuple[float, ...] = (0.001, 0.01, 0.1),
+    k_reg_grid: tuple[int, ...] = (1, 3, 5),
+    seed: int = 0,
+    coverage_tolerance: float = 0.02,
+) -> RAPSSelection:
+    """Tune RAPS on a stratified 50/50 internal split of ``source_tune``."""
+
+    proba = np.asarray(proba_tune, dtype=float)
+    labels = np.asarray(y_tune, dtype=np.int64)
+    _check_classification_arrays(proba, labels, proba, labels)
+    if not penalty_grid or any(float(value) <= 0 for value in penalty_grid):
+        raise ValueError("RAPS penalty_grid must contain only positive values")
+    if not k_reg_grid or any(int(value) < 0 for value in k_reg_grid):
+        raise ValueError("RAPS k_reg_grid must contain non-negative values")
+    indices = np.arange(len(labels), dtype=np.int64)
+    fit_indices, evaluation_indices = train_test_split(
+        indices,
+        test_size=0.5,
+        random_state=int(seed),
+        shuffle=True,
+        stratify=labels,
+    )
+    fit_indices = np.sort(np.asarray(fit_indices, dtype=np.int64))
+    evaluation_indices = np.sort(np.asarray(evaluation_indices, dtype=np.int64))
+    target_coverage = 1.0 - float(alpha)
+    candidates: list[dict[str, float | int]] = []
+    for penalty in penalty_grid:
+        for k_reg in k_reg_grid:
+            result = RAPSConformalMethod(
+                penalty=float(penalty),
+                k_reg=int(k_reg),
+            ).run(
+                proba[fit_indices],
+                labels[fit_indices],
+                proba[evaluation_indices],
+                labels[evaluation_indices],
+                alpha=float(alpha),
+            )
+            coverage = float(np.mean(result.covered))
+            candidates.append(
+                {
+                    "penalty": float(penalty),
+                    "k_reg": int(k_reg),
+                    "coverage": coverage,
+                    "mean_set_size": float(result.mean_set_size),
+                    "absolute_coverage_gap": abs(coverage - target_coverage),
+                }
+            )
+    selected = _select_raps_candidate(
+        candidates,
+        coverage_tolerance=float(coverage_tolerance),
+    )
+    provenance = {
+        "selector": "stratified_source_tune_50_50",
+        "seed": int(seed),
+        "alpha": float(alpha),
+        "coverage_tolerance": float(coverage_tolerance),
+        "penalty_grid": [float(value) for value in penalty_grid],
+        "k_reg_grid": [int(value) for value in k_reg_grid],
+        "fit_indices_hash": stable_hash(fit_indices.tolist(), length=20),
+        "evaluation_indices_hash": stable_hash(evaluation_indices.tolist(), length=20),
+        "candidates": candidates,
+        "selected": selected,
+    }
+    return RAPSSelection(
+        penalty=float(selected["penalty"]),
+        k_reg=int(selected["k_reg"]),
+        tuning_coverage=float(selected["coverage"]),
+        tuning_mean_set_size=float(selected["mean_set_size"]),
+        absolute_coverage_gap=float(selected["absolute_coverage_gap"]),
+        candidate_within_tolerance=(
+            float(selected["absolute_coverage_gap"]) <= float(coverage_tolerance)
+        ),
+        fit_indices=tuple(int(value) for value in fit_indices),
+        evaluation_indices=tuple(int(value) for value in evaluation_indices),
+        provenance={
+            **provenance,
+            "selection_provenance_id": stable_hash(provenance, length=20),
+        },
+    )
+
+
+def assert_raps_distinct_from_aps(
+    aps_result: ConformalPredictionResult,
+    raps_result: ConformalPredictionResult,
+) -> None:
+    """Reject a registered RAPS setting that is universally identical to APS."""
+
+    if np.array_equal(aps_result.prediction_sets, raps_result.prediction_sets):
+        raise ValueError("tuned RAPS prediction sets are universally identical to APS")
 
 
 def _require_regression_arrays(

@@ -6,13 +6,15 @@ import pandas as pd
 from coverstress.harness.aggregate import aggregate_results
 from coverstress.harness.run_group import run_group
 
+PUBLIC_ROOT = Path(__file__).resolve().parents[1]
+
 
 def _records(path: Path) -> list[dict]:
     return [json.loads(item.read_text(encoding="utf-8")) for item in sorted(path.glob("*.json"))]
 
 
 def test_smoke_group_writes_deterministic_records_and_aggregate(tmp_path: Path) -> None:
-    config = Path("configs/experiments/smoke_synthetic.yaml")
+    config = PUBLIC_ROOT / "configs/experiments/smoke_synthetic.yaml"
     out_a = tmp_path / "a"
     out_b = tmp_path / "b"
     records_a = run_group(config, output=out_a)

@@ -1,0 +1,6 @@
+method,fidelity_status,primary_comparison_eligible,coverage_absolute_error,efficiency_relative_error,reason,source_reference,official_code_reference
+mscp,illustrative_adapter,False,,,no_published_metric_within_tolerance,implementation_plan_gate_11:MSCP,
+enbpi,illustrative_adapter,False,,,no_published_metric_within_tolerance,Xu_and_Xie_2021:EnbPI,
+agaci,illustrative_adapter,False,,,no_published_metric_within_tolerance,Zaffran_et_al_2022:AgACI,
+cptc,illustrative_adapter,False,,,no_published_metric_within_tolerance,Rose-STL-Lab/CPTC,Rose-STL-Lab/CPTC@f6925bf42ba38d239bb2f207594b27c4b8ba4b5b
+lr_qr,illustrative_adapter,False,,,no_published_metric_within_tolerance,arxiv:2502.13030,

@@ -21,7 +21,6 @@ t_star: 0.5
 ensemble_size: 2
 c2st_sample_n: 192
 methods:
-  - split
   - enbpi
   - aci
   - agaci

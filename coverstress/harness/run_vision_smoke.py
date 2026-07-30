@@ -9,8 +9,21 @@ import numpy as np
 
 from coverstress.basemodels import get_base_model
 from coverstress.datasets.splits import SplitManifest, load_split_manifest
-from coverstress.datasets.vision import VisionCache, load_vision_cache
+from coverstress.datasets.vision import (
+    VisionCache,
+    load_vision_cache,
+    validate_vision_extraction_policy,
+    vision_extraction_policy_fingerprint,
+)
+from coverstress.datasets.vision_splits import (
+    assert_source_target_identity_disjoint,
+    build_identity_aware_target_manifest,
+    build_joint_imagenet_identity_manifests,
+    build_seeded_source_manifest,
+    cache_identities,
+)
 from coverstress.methods import get_method
+from coverstress.methods.external import tune_raps
 from coverstress.metrics.coverage import empirical_coverage, signed_gap, worst_slice_coverage
 from coverstress.metrics.divergence import c2st_auc
 from coverstress.slices.structural import class_slicer, domain_slicer
@@ -114,6 +127,14 @@ def _record(
     latency: dict[str, float | int | str],
     n_cal: int,
     source_cal_indices: np.ndarray,
+    class_count: int,
+    method_selection_provenance: dict[str, Any] | None,
+    identity_policy: str,
+    extraction_policy: dict[str, Any] | None,
+    extraction_policy_fingerprint: str | None,
+    source_cache_fingerprint: str,
+    target_cache_fingerprint: str,
+    probability_diagnostics: dict[str, float | bool],
 ) -> ResultRecord:
     alpha = float(config.get("alpha", 0.1))
     rho = float(config.get("rho", config.get("severity", 1.0)))
@@ -202,7 +223,85 @@ def _record(
         base_model_fingerprint=model.fingerprint(),
         runtime=0.0,
         domain_detail=config.get("domain_detail"),
+        class_count=int(class_count),
+        normalized_set_size=float(result.mean_set_size) / float(class_count),
+        method_selection_provenance=method_selection_provenance,
+        split_fingerprint=stable_hash(
+            {
+                "source": source_manifest.fingerprint(),
+                "target": target_manifest.fingerprint(),
+            },
+            length=20,
+        ),
+        task_head_identifier=model.task_head_identifier,
+        source_target_identity_policy=identity_policy,
+        vision_extraction_policy=extraction_policy,
+        vision_extraction_policy_fingerprint=extraction_policy_fingerprint,
+        source_cache_fingerprint=source_cache_fingerprint,
+        target_cache_fingerprint=target_cache_fingerprint,
+        probability_all_finite=bool(probability_diagnostics["all_finite"]),
+        probability_min=float(probability_diagnostics["minimum"]),
+        probability_max=float(probability_diagnostics["maximum"]),
+        probability_row_sum_max_error=float(
+            probability_diagnostics["row_sum_max_error"]
+        ),
     )
+
+
+def _target_identity_counts(
+    config: dict[str, Any],
+    *,
+    template: SplitManifest,
+    target_cache: VisionCache,
+) -> dict[str, int]:
+    configured = config.get("target_identity_counts")
+    if configured is not None:
+        counts = {role: int(configured.get(role, 0)) for role in template.splits}
+    else:
+        raw = {role: len(template.role(role)) for role in template.splits}
+        total = sum(raw.values())
+        unique_capacity = len(
+            np.unique(
+                cache_identities(
+                    target_cache,
+                    dataset=str(config.get("dataset", "cifar10c")),
+                )
+            )
+        )
+        if total <= unique_capacity:
+            counts = raw
+        else:
+            counts = {
+                "source_train": 0,
+                "source_tune": 0,
+                "source_cal": 0,
+                "target_adapt_unlabeled": int(unique_capacity * 0.2),
+                "c2st_pool": int(unique_capacity * 0.2),
+                "target_test": unique_capacity - int(unique_capacity * 0.4),
+            }
+    for role in ("source_train", "source_tune", "source_cal"):
+        if counts.get(role, 0) != 0:
+            raise ValueError(f"target identity counts must set {role}=0")
+    return counts
+
+
+def _validate_classification_result(
+    *,
+    result: Any,
+    y_test: np.ndarray,
+    class_count: int,
+) -> None:
+    sets = np.asarray(result.prediction_sets, dtype=bool)
+    labels = np.asarray(y_test, dtype=np.int64)
+    if np.any((labels < 0) | (labels >= int(class_count))):
+        raise ValueError("target labels exceed the declared class space")
+    if sets.shape != (len(labels), int(class_count)):
+        raise ValueError(
+            f"prediction-set shape={sets.shape} does not equal ({len(labels)}, {class_count})"
+        )
+    sizes = sets.sum(axis=1)
+    if np.any((sizes < 1) | (sizes > int(class_count))):
+        raise ValueError("prediction-set size must be in [1, class_count]")
 
 
 def run_vision_smoke(config: dict[str, Any], *, output: str | Path) -> list[ResultRecord]:
@@ -223,8 +322,30 @@ def run_vision_smoke(config: dict[str, Any], *, output: str | Path) -> list[Resu
     base_model_ids = [str(item) for item in raw_base_model_ids]
     source_cache = load_vision_cache(config["source_cache"])
     target_cache = load_vision_cache(config["target_cache"])
-    source_manifest = load_split_manifest(config["source_split_manifest"])
-    target_manifest = load_split_manifest(config["target_split_manifest"])
+    require_extraction_policy = bool(config.get("require_extraction_policy", False))
+    extraction_policy: dict[str, Any] | None = None
+    extraction_policy_fingerprint: str | None = None
+    if require_extraction_policy:
+        source_policy = validate_vision_extraction_policy(
+            source_cache.metadata.get("extraction_policy")
+        )
+        target_policy = validate_vision_extraction_policy(
+            target_cache.metadata.get("extraction_policy")
+        )
+        source_policy_fingerprint = vision_extraction_policy_fingerprint(source_policy)
+        target_policy_fingerprint = vision_extraction_policy_fingerprint(target_policy)
+        if source_policy_fingerprint != target_policy_fingerprint:
+            raise ValueError("extraction_policy_mismatch")
+        stored_source = source_cache.metadata.get("extraction_policy_fingerprint")
+        stored_target = target_cache.metadata.get("extraction_policy_fingerprint")
+        if stored_source != source_policy_fingerprint or stored_target != target_policy_fingerprint:
+            raise ValueError("extraction_policy_fingerprint_mismatch")
+        extraction_policy = source_policy
+        extraction_policy_fingerprint = source_policy_fingerprint
+    source_cache_fingerprint = source_cache.scientific_fingerprint()
+    target_cache_fingerprint = target_cache.scientific_fingerprint()
+    source_template = load_split_manifest(config["source_split_manifest"])
+    target_template = load_split_manifest(config["target_split_manifest"])
     min_slice_n = int(config.get("min_slice_n", 10))
     c2st_sample_n = int(config.get("c2st_sample_n", 128))
     method_params = dict(config.get("method_params", {}))
@@ -234,20 +355,152 @@ def run_vision_smoke(config: dict[str, Any], *, output: str | Path) -> list[Resu
         int(config["n_cal_override"]) if config.get("n_cal_override") is not None else None
     )
 
-    source_train = source_cache.take(source_manifest.role("source_train"))
-    source_tune = source_cache.take(source_manifest.role("source_tune"))
-    source_cal_indices = _calibration_indices(
-        source_manifest,
-        n_cal_override=n_cal_override,
+    if config.get("class_count") is not None:
+        class_count = int(config["class_count"])
+    elif str(config.get("task_head_policy", "native")) == "linear_probe":
+        class_count = int(
+            source_cache.metadata.get(
+                "task_class_count",
+                source_cache.metadata.get(
+                    "class_count",
+                    int(np.max(source_cache.y)) + 1,
+                ),
+            )
+        )
+    else:
+        class_count = int(source_cache.logits.shape[1])
+    if np.any((source_cache.y < 0) | (source_cache.y >= class_count)):
+        raise ValueError("source labels exceed the declared class space")
+    if np.any((target_cache.y < 0) | (target_cache.y >= class_count)):
+        raise ValueError("target labels exceed the declared class space")
+    default_head_policy = (
+        "linear_probe"
+        if class_count == 10 and source_cache.logits.shape[1] != class_count
+        else "native"
     )
-    source_cal = source_cache.take(source_cal_indices)
-    source_c2st = source_cache.take(source_manifest.role("c2st_pool"))
-    target_adapt = target_cache.take(target_manifest.role("target_adapt_unlabeled"))
-    target_c2st = target_cache.take(target_manifest.role("c2st_pool"))
-    target_test = target_cache.take(target_manifest.role("target_test"))
+    head_policy = str(config.get("task_head_policy", default_head_policy))
+    head_fit_seed = int(config.get("head_fit_seed", 0))
+    source_train = source_cache.take(source_template.role("source_train"))
+    source_tune = source_cache.take(source_template.role("source_tune"))
+    model_input_train = (
+        source_train.features if head_policy == "linear_probe" else source_train.logits
+    )
+    model_input_tune = (
+        source_tune.features if head_policy == "linear_probe" else source_tune.logits
+    )
+    fitted_models: dict[str, Any] = {}
+    raps_selections: dict[str, Any] = {}
+    for base_model_id in base_model_ids:
+        model = get_base_model(
+            base_model_id,
+            random_state=head_fit_seed,
+            head_policy=head_policy,
+            class_count=class_count,
+            regularization_grid=tuple(
+                float(value)
+                for value in config.get(
+                    "linear_probe_regularization_grid", (1e-5, 1e-4, 1e-3)
+                )
+            ),
+            max_iter=int(config.get("linear_probe_max_iter", 5000)),
+            tolerance=float(config.get("linear_probe_tolerance", 1e-6)),
+        ).fit(
+            model_input_train,
+            source_train.y,
+            train_indices=source_template.role("source_train"),
+            X_tune=model_input_tune,
+            y_tune=source_tune.y,
+        )
+        fitted_models[base_model_id] = model
+        if "raps" in methods:
+            tune_proba = model.predict_proba(model_input_tune)
+            raps_params = dict(method_params.get("raps", {}))
+            raps_selections[base_model_id] = tune_raps(
+                tune_proba,
+                source_tune.y,
+                alpha=alpha,
+                penalty_grid=tuple(
+                    float(value)
+                    for value in raps_params.get(
+                        "lambda_grid",
+                        raps_params.get("penalty_grid", (0.001, 0.01, 0.1)),
+                    )
+                ),
+                k_reg_grid=tuple(
+                    int(value) for value in raps_params.get("k_reg_grid", (1, 3, 5))
+                ),
+                seed=int(raps_params.get("selection_seed", 0)),
+                coverage_tolerance=float(
+                    raps_params.get("coverage_tolerance", 0.02)
+                ),
+            )
 
     records: list[ResultRecord] = []
     for seed in seeds:
+        identity_aware = bool(config.get("identity_aware_splits", False))
+        if identity_aware and str(config.get("dataset", "")).lower() == "imagenetc":
+            configured_source_counts = config.get("joint_source_identity_counts")
+            source_counts = (
+                {
+                    role: int(configured_source_counts.get(role, 0))
+                    for role in source_template.splits
+                }
+                if configured_source_counts is not None
+                else {
+                    role: len(source_template.role(role))
+                    for role in source_template.splits
+                }
+            )
+            target_counts = _target_identity_counts(
+                config, template=target_template, target_cache=target_cache
+            )
+            source_manifest, target_manifest = build_joint_imagenet_identity_manifests(
+                source_cache,
+                target_cache,
+                seed=seed,
+                source_counts=source_counts,
+                target_counts=target_counts,
+                fixed_fit_seed=head_fit_seed,
+            )
+            identity_policy = "joint_imagenet_validation_identity_partition"
+        elif identity_aware:
+            source_manifest = build_seeded_source_manifest(
+                source_template,
+                seed=seed,
+                fixed_roles=("source_train", "source_tune"),
+            )
+            target_manifest = build_identity_aware_target_manifest(
+                target_cache,
+                dataset=str(config.get("dataset", "cifar10c")),
+                seed=seed,
+                counts=_target_identity_counts(
+                    config, template=target_template, target_cache=target_cache
+                ),
+            )
+            assert_source_target_identity_disjoint(
+                source_cache,
+                source_manifest,
+                target_cache,
+                target_manifest,
+                source_dataset="cifar10",
+                target_dataset=str(config.get("dataset", "cifar10c")),
+            )
+            identity_policy = "cifar_train_source_cifar_test_target_identity_disjoint"
+        else:
+            source_manifest = source_template
+            target_manifest = target_template
+            identity_policy = "fixture_or_legacy_manifest_indices"
+        source_cal_indices = _calibration_indices(
+            source_manifest,
+            n_cal_override=n_cal_override,
+        )
+        source_cal = source_cache.take(source_cal_indices)
+        source_c2st = source_cache.take(source_manifest.role("c2st_pool"))
+        target_adapt = target_cache.take(
+            target_manifest.role("target_adapt_unlabeled")
+        )
+        target_c2st = target_cache.take(target_manifest.role("c2st_pool"))
+        target_test = target_cache.take(target_manifest.role("target_test"))
         divergence = c2st_auc(
             source_c2st.features,
             target_c2st.features,
@@ -256,15 +509,50 @@ def run_vision_smoke(config: dict[str, Any], *, output: str | Path) -> list[Resu
             sample_n=min(len(source_c2st.y) + len(target_c2st.y), c2st_sample_n),
         )
         for base_model_id in base_model_ids:
-            model = get_base_model(base_model_id, random_state=seed).fit(
-                source_train.logits,
-                source_train.y,
-                train_indices=source_manifest.role("source_train"),
+            model = fitted_models[base_model_id]
+            source_cal_input = (
+                source_cal.features if head_policy == "linear_probe" else source_cal.logits
             )
-            proba_cal = model.predict_proba(source_cal.logits)
-            proba_test = model.predict_proba(target_test.logits)
+            target_test_input = (
+                target_test.features if head_policy == "linear_probe" else target_test.logits
+            )
+            proba_cal = model.predict_proba(source_cal_input)
+            proba_test = model.predict_proba(target_test_input)
+            if proba_cal.shape[1] != class_count or proba_test.shape[1] != class_count:
+                raise ValueError("probability width must equal class_count")
+            probability_values = np.concatenate(
+                [proba_cal.reshape(-1), proba_test.reshape(-1)]
+            )
+            probability_diagnostics: dict[str, float | bool] = {
+                "all_finite": bool(np.isfinite(probability_values).all()),
+                "minimum": float(np.min(probability_values)),
+                "maximum": float(np.max(probability_values)),
+                "row_sum_max_error": float(
+                    max(
+                        np.max(np.abs(proba_cal.sum(axis=1) - 1.0)),
+                        np.max(np.abs(proba_test.sum(axis=1) - 1.0)),
+                    )
+                ),
+            }
+            if (
+                not probability_diagnostics["all_finite"]
+                or float(probability_diagnostics["minimum"]) < 0.0
+                or float(probability_diagnostics["maximum"]) > 1.0
+                or float(probability_diagnostics["row_sum_max_error"]) > 1e-12
+            ):
+                raise ValueError("invalid_probability_values")
             for method_name in methods:
-                method = get_method(method_name)
+                method_selection_provenance = None
+                if method_name == "raps":
+                    selected = raps_selections[base_model_id]
+                    method = get_method(
+                        method_name,
+                        penalty=selected.penalty,
+                        k_reg=selected.k_reg,
+                    )
+                    method_selection_provenance = selected.provenance
+                else:
+                    method = get_method(method_name)
                 if method_name == "lr_qr":
                     result = method.run(
                         proba_cal,
@@ -290,6 +578,11 @@ def run_vision_smoke(config: dict[str, Any], *, output: str | Path) -> list[Resu
                         seed=seed,
                         tier="vision",
                     )
+                _validate_classification_result(
+                    result=result,
+                    y_test=target_test.y,
+                    class_count=class_count,
+                )
                 slice_stats = _worst_slice(
                     covered=result.covered,
                     target_cache=target_test,
@@ -308,6 +601,14 @@ def run_vision_smoke(config: dict[str, Any], *, output: str | Path) -> list[Resu
                     latency=latency,
                     n_cal=len(source_cal.y),
                     source_cal_indices=source_cal_indices,
+                    class_count=class_count,
+                    method_selection_provenance=method_selection_provenance,
+                    identity_policy=identity_policy,
+                    extraction_policy=extraction_policy,
+                    extraction_policy_fingerprint=extraction_policy_fingerprint,
+                    source_cache_fingerprint=source_cache_fingerprint,
+                    target_cache_fingerprint=target_cache_fingerprint,
+                    probability_diagnostics=probability_diagnostics,
                 )
                 records.append(record)
                 write_json(output_path / f"{record.cell_id}.json", to_builtin(record))

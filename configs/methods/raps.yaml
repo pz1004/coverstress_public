@@ -4,4 +4,7 @@ libraries: [mapie, torchcp]
 lambda_grid: [0.001, 0.01, 0.1]
 k_reg_grid: [1, 3, 5]
 selection_split: source_tune
-
+selection_fraction: 0.5
+selection_stratified: true
+coverage_tolerance: 0.02
+require_positive_regularization: true

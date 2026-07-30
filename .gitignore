@@ -27,6 +27,7 @@ env/
 results/
 tables/
 figures/
+audit/
 
 # Raw and processed datasets
 data/
@@ -55,3 +56,6 @@ package_build_report.md
 release_bundle.md
 notes.md
 task_plan.md
+
+# Locally preserved v0.1 archive; Git history and the migration guide are public.
+/legacy/

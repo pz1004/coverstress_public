@@ -1,0 +1,38 @@
+schema_version: 1
+capabilities:
+  - capability: Explicit six-role data contract
+    tabular: enforced
+    vision: enforced
+    temporal: enforced
+  - capability: Source/target identity policy
+    tabular: recorded
+    vision: enforced
+    temporal: recorded
+  - capability: Class-space invariants
+    tabular: enforced
+    vision: enforced
+    temporal: not_applicable
+  - capability: Task-head identifier
+    tabular: recorded
+    vision: enforced
+    temporal: recorded
+  - capability: Seeded split fingerprint
+    tabular: recorded
+    vision: enforced
+    temporal: recorded
+  - capability: Method-selection provenance
+    tabular: enforced
+    vision: enforced
+    temporal: enforced
+  - capability: Temporal alias rejection
+    tabular: not_applicable
+    vision: not_applicable
+    temporal: enforced
+  - capability: Expected-cell reconciliation
+    tabular: enforced
+    vision: enforced
+    temporal: enforced
+  - capability: Frozen source and record hashes
+    tabular: enforced
+    vision: enforced
+    temporal: enforced

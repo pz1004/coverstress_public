@@ -1,10 +1,10 @@
 # CoverStress
 
-CoverStress is a Python benchmark harness for evaluating conformal prediction under
-controlled covariate, label, and temporal shift.  It defines cell-level experiments
-that fix the dataset or generator, shift family, base predictor, conformal method,
-calibration size, seed, and optional forecast horizon before measuring coverage,
-efficiency, and diagnostics.
+CoverStress is fail-closed evaluation infrastructure for conformal prediction under
+distribution shift. It binds scientific claims to explicit data roles, method
+fidelity, expected experiment cells, checksum-protected frozen manifests, and
+predeclared escalation gates. Missing, duplicate, unexpected, altered, or
+method-inconsistent evidence is excluded instead of silently analyzed.
 
 This repository is the public code release for the paper. It contains source code,
 configuration files, tests, split manifests, and dataset-acquisition helpers. It
@@ -13,12 +13,16 @@ directories, generated table CSVs, generated figure files, or raw datasets.
 
 ## Repository Contents
 
-- `coverstress/`: benchmark package, conformal methods, generators, dataset loaders,
-  base-model adapters, metrics, analysis helpers, and CLI.
-- `configs/`: benchmark cells, methods, datasets, base models, shifts, metrics, and
-  split manifests used by the harness.
+- `coverstress/`: experiment contracts, fail-closed evidence lifecycle, conformal
+  adapters, datasets, metrics, analysis routines, generic claim-to-evidence
+  mapping, and CLI.
+- `configs/`: experiment cells, versioned gate specifications, method-fidelity
+  status, data roles, predictors, shifts, metrics, and split manifests.
 - `scripts/download_datasets.py`: conservative dataset downloader/stager for public
   real-tier datasets.
+- `coverstress reproduce-case-study`: installed, venue-neutral 480-cell workflow.
+- `scripts/reproduce_public_case_study.py`: compatibility wrapper for that command.
+- `docs/` and `tutorials/`: API, evidence-contract, and worked workflow guidance.
 - `tests/`: unit and smoke tests for core benchmark behavior.
 - `pyproject.toml`: package metadata and Python dependencies.
 - `environment.lock.yml`: environment snapshot used for local reproduction.
@@ -31,18 +35,22 @@ Use Python 3.12 or newer.
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
+python -m pip wheel . --no-deps --wheel-dir dist
+python -m pip install dist/coverstress-0.2.0-py3-none-any.whl
 ```
 
-If you use conda, the environment snapshot can be used as a starting point:
+For development and test execution, install the source checkout explicitly:
 
 ```bash
-conda env create -n coverstress -f environment.lock.yml
-conda activate coverstress
 python -m pip install -e ".[dev]"
 ```
 
-## Quick Smoke Run
+The release gate builds the wheel, installs it into a fresh Python 3.12
+environment, and runs the documented supported commands there. The conda
+`environment.lock.yml` remains an environment snapshot rather than the
+distribution artifact.
+
+## Quick Contract Run
 
 ```bash
 python -m coverstress.cli doctor
@@ -56,6 +64,50 @@ python -m coverstress.cli aggregate \
 
 Generated `results/`, `tables/`, and `figures/` outputs are intentionally ignored by
 Git.  They should be regenerated from code and configs.
+
+Declare the complete case-study universe without running it. An explicit workspace
+root keeps generated files outside the source checkout:
+
+```bash
+workspace_root="$(mktemp -d)"
+coverstress reproduce-case-study \
+  --workspace-root "${workspace_root}" \
+  --plan-only
+```
+
+The full public-data workflow is:
+
+```bash
+coverstress reproduce-case-study \
+  --workspace-root /path/to/empty/workspace \
+  --cifar10-archive /path/to/cifar-10-python.tar.gz \
+  --cifar10c-archive /path/to/CIFAR-10-C.tar \
+  --folktables-snapshot-root /path/to/fixed/folktables-snapshots \
+  --device cuda:0 \
+  --batch-size 64
+```
+
+The command uses installed, checksummed resources rather than paths in a source
+checkout. It records the scientific gate decision without treating a blocked
+confirmatory escalation as a software failure. Its portable output is
+`audit/coverstress_case_study/portable_bundle`.
+
+## Evidence Lifecycle
+
+The stable commands are:
+
+```bash
+coverstress evidence-manifest --help
+coverstress evaluation-gate --help
+coverstress analyze-evidence --help
+coverstress method-fidelity --help
+coverstress validate-infrastructure --help
+coverstress reproduce-case-study --help
+coverstress compare-evidence-bundles --help
+```
+
+See `docs/evidence-contract.md` for inclusion rules and `docs/api.md` for complete
+examples. The two executable walkthroughs are under `tutorials/`.
 
 ## Dataset Acquisition
 
@@ -88,6 +140,7 @@ Run the test suite after installation:
 
 ```bash
 python -m pytest -q
+python -m ruff check coverstress tests scripts
 ```
 
 Some tests exercise optional real-tier or vision dependencies.  If your environment
@@ -99,23 +152,6 @@ python -m pytest -q \
   tests/test_generators.py \
   tests/test_conformal_methods.py \
   tests/test_download_datasets.py
-```
-
-## Verified Public-Repo Checks
-
-The following checks were run from this repository root during disclosure staging:
-
-```bash
-python -m compileall -q coverstress scripts/download_datasets.py
-python -m coverstress.cli doctor
-python scripts/download_datasets.py --list
-python -m coverstress.cli run-group \
-  --config configs/experiments/smoke_synthetic.yaml \
-  --output results/smoke_synthetic
-python -m coverstress.cli aggregate \
-  --results results/smoke_synthetic \
-  --output tables/smoke_synthetic_summary.csv
-python -m pytest -q
 ```
 
 ## Excluded From This Public Repository
@@ -131,3 +167,7 @@ repository:
 
 These exclusions keep the public repository focused on reusable code and prevent
 paper-specific build artifacts from being mistaken for source files.
+
+## License
+
+CoverStress is released under the Apache License 2.0. See `LICENSE`.

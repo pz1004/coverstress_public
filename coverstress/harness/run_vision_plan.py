@@ -279,6 +279,17 @@ def _cell_config(row: pd.Series, *, seed: int, paths: dict[str, Path | None]) ->
         "method_params": dict(dataset_config.get("method_params", {})),
         "latency": latency,
     }
+    for key in (
+        "class_count",
+        "task_head_policy",
+        "identity_aware_splits",
+        "head_fit_seed",
+        "linear_probe_regularization_grid",
+        "target_identity_counts",
+        "joint_source_identity_counts",
+    ):
+        if key in dataset_config:
+            config[key] = dataset_config[key]
     return config
 
 

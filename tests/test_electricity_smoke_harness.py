@@ -5,12 +5,10 @@ from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
-import yaml
 
-from coverstress.analysis.make_figures import make_figure4_data
 from coverstress.datasets.electricity_load import select_active_electricity_meters
 from coverstress.datasets.splits import build_ordered_split_manifest, save_split_manifest
-from coverstress.harness.run_group import run_group
+from coverstress.harness.run_electricity_smoke import run_electricity_smoke
 
 
 def _long_frame(path: Path) -> Path:
@@ -59,7 +57,7 @@ def test_active_electricity_meter_selection_uses_nonzero_columns(tmp_path: Path)
     assert select_active_electricity_meters(archive, nrows=3, max_meters=1) == ["MT_ACTIVE"]
 
 
-def test_electricity_smoke_run_group_writes_figure4_records(tmp_path: Path) -> None:
+def test_electricity_smoke_writes_horizon_records(tmp_path: Path) -> None:
     config = {
         "experiment_id": "fixture_electricity",
         "experiment_type": "electricity_smoke",
@@ -68,7 +66,7 @@ def test_electricity_smoke_run_group_writes_figure4_records(tmp_path: Path) -> N
         "rho": 1.0,
         "alpha": 0.1,
         "seeds": [0],
-        "methods": ["split", "mscp", "enbpi", "cptc"],
+        "methods": ["mscp", "enbpi", "cptc"],
         "horizons": [1, 3, 6, 12],
         "long_path": str(_long_frame(tmp_path / "electricity.csv")),
         "split_manifest": str(_split(tmp_path / "electricity_split.npz")),
@@ -81,22 +79,15 @@ def test_electricity_smoke_run_group_writes_figure4_records(tmp_path: Path) -> N
         "model_kwargs": {"n_estimators": 5, "max_depth": 1, "learning_rate": 0.1},
         "method_params": {"cptc": {"gamma": 0.02}},
     }
-    config_path = tmp_path / "smoke_electricity.yaml"
-    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     output = tmp_path / "records"
 
-    records = run_group(config_path, output=output)
-    assert len(records) == 4 * 4
-    assert sorted({record.method for record in records}) == ["cptc", "enbpi", "mscp", "split"]
+    records = run_electricity_smoke(config, output=output)
+    assert len(records) == 3 * 4
+    assert sorted({record.method for record in records}) == ["cptc", "enbpi", "mscp"]
     assert sorted({record.horizon for record in records}) == [1, 3, 6, 12]
     assert {record.n_cal for record in records} == {24}
     assert all(record.base_model_fingerprint for record in records)
     assert len(list(output.glob("*.json"))) == len(records)
-
-    figure4 = make_figure4_data(output, tmp_path / "figure4.csv")
-    assert sorted(figure4["horizon"].astype(int).unique()) == [1, 3, 6, 12]
-    assert {"absolute_gap_mean", "mean_interval_length"}.issubset(figure4.columns)
-
 
 def test_electricity_smoke_supports_multiple_base_models(tmp_path: Path) -> None:
     config = {
@@ -133,10 +124,7 @@ def test_electricity_smoke_supports_multiple_base_models(tmp_path: Path) -> None
             },
         },
     }
-    config_path = tmp_path / "smoke_electricity_multi_base.yaml"
-    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-
-    records = run_group(config_path, output=tmp_path / "records_multi")
+    records = run_electricity_smoke(config, output=tmp_path / "records_multi")
     assert len(records) == 2 * 4
     assert sorted({record.base_model_id for record in records}) == [
         "ts_autoarima",

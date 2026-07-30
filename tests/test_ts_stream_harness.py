@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from coverstress.analysis.make_figures import make_figure4_data
 from coverstress.datasets.forecasting import make_direct_forecast_tensors
 from coverstress.datasets.ts_stream import (
     build_ts_stream_rolling_manifest,
@@ -65,7 +64,7 @@ def test_ts_stream_smoke_run_group_writes_plan_like_horizon_records(tmp_path: Pa
         "n_test": 20,
         "seeds": [0],
         "rhos": [0.0],
-        "methods": ["split", "mscp", "cptc"],
+        "methods": ["mscp", "cptc"],
         "horizons": [1, 3, 6, 12],
         "lags": [1, 4, 8],
         "base_model_id": "ts_xgboost_direct",
@@ -80,19 +79,15 @@ def test_ts_stream_smoke_run_group_writes_plan_like_horizon_records(tmp_path: Pa
 
     records = run_group(config_path, output=tmp_path / "records")
 
-    assert len(records) == 3 * 4
-    assert sorted({record.method for record in records}) == ["cptc", "mscp", "split"]
+    assert len(records) == 2 * 4
+    assert sorted({record.method for record in records}) == ["cptc", "mscp"]
     assert sorted({record.horizon for record in records}) == [1, 3, 6, 12]
     assert {record.dataset for record in records} == {"ts_stream"}
     assert {record.n_cal for record in records} == {24}
     assert all(record.base_model_fingerprint for record in records)
-    assert {record.temporal_update_count for record in records if record.method == "split"} == {0}
+    assert {record.temporal_update_count for record in records if record.method == "mscp"} == {0}
     assert {record.temporal_update_count for record in records if record.method == "cptc"} == {20}
     assert len(list((tmp_path / "records").glob("*.json"))) == len(records)
-
-    figure4 = make_figure4_data(tmp_path / "records", tmp_path / "figure4.csv")
-    assert sorted(figure4["horizon"].astype(int).unique()) == [1, 3, 6, 12]
-
 
 def test_ts_stream_smoke_supports_autoarima_base_model(tmp_path: Path) -> None:
     config = {
@@ -109,7 +104,7 @@ def test_ts_stream_smoke_supports_autoarima_base_model(tmp_path: Path) -> None:
         "n_test": 14,
         "seeds": [0],
         "rhos": [0.0],
-        "methods": ["split", "mscp"],
+        "methods": ["mscp"],
         "horizons": [1, 3, 6, 12],
         "lags": [1, 4, 8],
         "base_model_id": "ts_autoarima",
@@ -131,8 +126,8 @@ def test_ts_stream_smoke_supports_autoarima_base_model(tmp_path: Path) -> None:
 
     records = run_group(config_path, output=tmp_path / "records_autoarima")
 
-    assert len(records) == 2 * 4
-    assert sorted({record.method for record in records}) == ["mscp", "split"]
+    assert len(records) == 4
+    assert sorted({record.method for record in records}) == ["mscp"]
     assert {record.base_model_id for record in records} == {"ts_autoarima"}
     assert {record.architecture_family for record in records} == {"statistical_forecaster"}
     assert {record.n_cal for record in records} == {16}

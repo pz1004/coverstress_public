@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from coverstress.utils import lib_versions, stable_hash
+from coverstress.utils import array_sha256, lib_versions, stable_hash
 
 
 @dataclass(frozen=True)
@@ -43,9 +43,8 @@ def fit_data_hash(X: NDArray[np.float64], y: NDArray) -> str:
         {
             "X_shape": list(X.shape),
             "y_shape": list(y.shape),
-            "X_sum": float(np.asarray(X, dtype=float).sum()),
-            "X_mean": float(np.asarray(X, dtype=float).mean()),
-            "y_sum": float(np.asarray(y, dtype=float).sum()),
+            "X_sha256": array_sha256(np.asarray(X)),
+            "y_sha256": array_sha256(np.asarray(y)),
         },
         length=20,
     )

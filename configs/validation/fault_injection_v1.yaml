@@ -1,0 +1,77 @@
+schema_version: 1
+suite_id: coverstress_fault_injection_v1
+valid_control:
+  expected_status: included
+faults:
+  - fault_id: source_target_identity_overlap
+    detection_layer: record_invariants
+    expected_reason: source_target_identity_overlap
+  - fault_id: invalid_label_range
+    detection_layer: record_invariants
+    expected_reason: invalid_label_space
+  - fault_id: probability_width_mismatch
+    detection_layer: record_invariants
+    expected_reason: invalid_probability_width
+  - fault_id: invalid_prediction_set_size
+    detection_layer: record_invariants
+    expected_reason: invalid_prediction_set_size
+  - fault_id: invalid_normalized_set_size
+    detection_layer: record_invariants
+    expected_reason: invalid_normalized_set_size
+  - fault_id: duplicate_observed_cell
+    detection_layer: scientific_cell_universe
+    expected_reason: duplicate_observed_scientific_cells
+  - fault_id: missing_cell
+    detection_layer: scientific_cell_universe
+    expected_reason: missing_scientific_cells
+  - fault_id: unexpected_cell
+    detection_layer: scientific_cell_universe
+    expected_reason: unexpected_scientific_cells
+  - fault_id: configuration_hash_mismatch
+    detection_layer: scientific_cell_universe
+    expected_reason: config_hash_mismatch
+  - fault_id: changed_source_hash
+    detection_layer: frozen_manifest_reload
+    expected_reason: source hash mismatch
+  - fault_id: changed_record_hash
+    detection_layer: frozen_manifest_reload
+    expected_reason: record hash mismatch
+  - fault_id: missing_source_path
+    detection_layer: source_provenance
+    expected_reason: missing_source_path
+  - fault_id: malformed_result_record
+    detection_layer: record_loading
+    expected_reason: unreadable_record
+  - fault_id: pilot_in_confirmatory_evidence
+    detection_layer: evidence_universe
+    expected_reason: forbidden_result_root
+  - fault_id: temporal_split_alias
+    detection_layer: method_identity
+    expected_reason: temporal_split_alias
+  - fault_id: zero_regularization_raps
+    detection_layer: method_fidelity
+    expected_reason: raps_without_positive_selection
+  - fault_id: aps_identical_raps
+    detection_layer: method_fidelity
+    expected_reason: raps_identical_to_aps
+  - fault_id: mixed_selection_provenance
+    detection_layer: method_identity
+    expected_reason: mixed_method_selection_provenance
+  - fault_id: path_bearing_scientific_metadata
+    detection_layer: vision_extraction_policy
+    expected_reason: path_bearing_extraction_policy
+  - fault_id: missing_extraction_policy
+    detection_layer: vision_extraction_policy
+    expected_reason: missing_extraction_policy
+  - fault_id: extraction_policy_mismatch
+    detection_layer: vision_extraction_policy
+    expected_reason: extraction_policy_mismatch
+  - fault_id: altered_task_head_parameters
+    detection_layer: task_head_provenance
+    expected_reason: mixed_task_head_identifier
+  - fault_id: invalid_probability_values
+    detection_layer: probability_validation
+    expected_reason: invalid_probability_values
+  - fault_id: altered_manifest_checksum
+    detection_layer: frozen_manifest_reload
+    expected_reason: evidence manifest checksum mismatch

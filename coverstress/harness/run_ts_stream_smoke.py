@@ -19,7 +19,10 @@ from coverstress.harness.run_electricity_smoke import (
     _run_cptc_horizon,
     _run_multihorizon_method,
 )
-from coverstress.methods.time_series import DEFAULT_HORIZONS
+from coverstress.methods.time_series import (
+    DEFAULT_HORIZONS,
+    require_temporal_method_identity,
+)
 from coverstress.metrics.divergence import c2st_auc
 from coverstress.types import ResultRecord
 from coverstress.utils import (
@@ -339,9 +342,8 @@ def run_ts_stream_smoke(config: dict[str, Any], *, output: str | Path) -> list[R
                             write_json(output_path / f"{record.cell_id}.json", to_builtin(record))
                         continue
 
-                    adapter_name = "mscp" if method_name == "split" else method_name
                     result = _run_multihorizon_method(
-                        adapter_name,
+                        require_temporal_method_identity(method_name),
                         bundle=bundle,
                         alpha=alpha,
                         method_params=method_params,

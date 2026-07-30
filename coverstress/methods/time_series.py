@@ -18,6 +18,17 @@ CPTC_SOURCE_REPO = "https://github.com/Rose-STL-Lab/CPTC"
 CPTC_SOURCE_COMMIT = "f6925bf42ba38d239bb2f207594b27c4b8ba4b5b"
 
 
+def require_temporal_method_identity(method_name: str) -> str:
+    """Reject the historical horizon-bearing ``split`` alias."""
+
+    normalized = str(method_name)
+    if normalized == "split":
+        raise ValueError(
+            "forecasting method 'split' is prohibited; use the single identity 'mscp'"
+        )
+    return normalized
+
+
 @dataclass(frozen=True)
 class TimeSeriesIntervalResult:
     """Multi-horizon interval result."""

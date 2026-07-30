@@ -1,0 +1,31 @@
+experiment_id: coverstress_case_study_folktables_xgboost_high
+experiment_type: tabular_smoke
+dataset: folktables
+tier: tabular
+shift: covariate
+rho: 1.0
+base_model_id: tabular_xgboost
+architecture_family: tabular_tree
+alpha: 0.1
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+methods: [split, aps, raps, weighted_estimated_logistic]
+source_path: data/raw/folktables/acs_2018_CA_person_1-Year.csv.gz
+target_path: data/raw/folktables/acs_2018_MI_person_1-Year.csv.gz
+source_split_manifest: configs/splits/folktables_acs_2018_CA_person_smoke.npz
+target_split_manifest: configs/splits/folktables_acs_2018_MI_person_smoke.npz
+label_column: ESR
+positive_label_values: [1.0]
+feature_columns: [AGEP, SCHL, WKHP, WAGP, PINCP, RAC1P, SEX, DIS]
+min_slice_n: 50
+c2st_sample_n: 512
+method_params:
+  raps:
+    lambda_grid: [0.001, 0.01, 0.1]
+    k_reg_grid: [1]
+    coverage_tolerance: 0.02
+    selection_seed: 0
+latency:
+  enabled: false
+  batch_size: 256
+  hardware_id: local-unknown
+  cache_policy: not_measured

@@ -10,6 +10,64 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from coverstress.utils import array_sha256, scientific_metadata, stable_hash
+
+VISION_EXTRACTION_POLICY_SCHEMA = "vision_extraction_policy_v1"
+_EXTRACTION_POLICY_FIELDS = {
+    "schema_version",
+    "backend",
+    "base_model_id",
+    "resolved_weights",
+    "weights_sha256",
+    "batch_size",
+    "device_type",
+    "dtype",
+    "preprocessing_id",
+    "torch_version",
+    "torchvision_version",
+    "cuda_version",
+    "cudnn_version",
+    "deterministic_algorithms",
+    "cudnn_deterministic",
+    "cudnn_benchmark",
+    "cuda_matmul_allow_tf32",
+    "cudnn_allow_tf32",
+}
+
+
+def validate_vision_extraction_policy(policy: Any) -> dict[str, Any]:
+    """Validate and normalize a versioned vision-extraction policy."""
+
+    if not isinstance(policy, dict):
+        raise ValueError("missing_extraction_policy")
+    missing = sorted(_EXTRACTION_POLICY_FIELDS - set(policy))
+    if missing:
+        raise ValueError("missing_extraction_policy_fields:" + ",".join(missing))
+    unexpected = sorted(set(policy) - _EXTRACTION_POLICY_FIELDS)
+    if unexpected:
+        if any(
+            key.lower().endswith(("_path", "_root", "_dir"))
+            or key.lower() in {"cache_path", "source_cache", "target_cache"}
+            for key in unexpected
+        ):
+            raise ValueError("path_bearing_extraction_policy")
+        raise ValueError("unexpected_extraction_policy_fields:" + ",".join(unexpected))
+    normalized = {key: policy[key] for key in sorted(_EXTRACTION_POLICY_FIELDS)}
+    if normalized["schema_version"] != VISION_EXTRACTION_POLICY_SCHEMA:
+        raise ValueError("unsupported_extraction_policy_schema")
+    if int(normalized["batch_size"]) < 1:
+        raise ValueError("invalid_extraction_batch_size")
+    if str(normalized["device_type"]) not in {"cpu", "cuda"}:
+        raise ValueError("invalid_extraction_device_type")
+    if not str(normalized["weights_sha256"]):
+        raise ValueError("missing_weights_sha256")
+    return normalized
+
+
+def vision_extraction_policy_fingerprint(policy: Any) -> str:
+    normalized = validate_vision_extraction_policy(policy)
+    return stable_hash(normalized, length=24)
+
 
 @dataclass(frozen=True)
 class VisionCache:
@@ -46,6 +104,22 @@ class VisionCache:
             groups={name: values[idx] for name, values in self.groups.items()},
             metadata=self.metadata,
         )
+
+    def scientific_fingerprint(self) -> str:
+        """Return a path-independent identity for the exact cached content."""
+
+        payload = {
+            "schema_version": "vision_cache_fingerprint_v1",
+            "logits_sha256": array_sha256(self.logits),
+            "features_sha256": array_sha256(self.features),
+            "labels_sha256": array_sha256(self.y),
+            "sample_ids_sha256": array_sha256(self.sample_ids),
+            "groups_sha256": {
+                name: array_sha256(values) for name, values in sorted(self.groups.items())
+            },
+            "metadata": scientific_metadata(self.metadata),
+        }
+        return stable_hash(payload, length=24)
 
 
 def require_imagenet_val_root(path: str | Path | None) -> Path:
@@ -92,7 +166,7 @@ def load_vision_cache(path: str | Path) -> VisionCache:
         y=y,
         sample_ids=sample_ids,
         groups=groups,
-        metadata={"cache_path": str(source), **metadata},
+        metadata={**metadata, "cache_path": str(source)},
     )
 
 
@@ -104,7 +178,7 @@ def load_vision_cache_metadata(path: str | Path) -> dict[str, Any]:
         raise FileNotFoundError(f"vision cache not found: {source}")
     with np.load(source, allow_pickle=False) as data:
         metadata = json.loads(str(data["metadata_json"].item())) if "metadata_json" in data else {}
-    return {"cache_path": str(source), **metadata}
+    return {**metadata, "cache_path": str(source)}
 
 
 def save_vision_cache(
